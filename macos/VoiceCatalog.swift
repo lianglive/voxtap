@@ -616,6 +616,14 @@ enum VoiceCatalog {
         "ICL_uranus_zh_male_ruyajunzi_tob",
     ]
 
+    static let grokVoices: [VoiceOption] = [
+        VoiceOption(id: "eve", name: "Eve", gender: "女", category: "Grok 女声", tag: "活力明亮"),
+        VoiceOption(id: "ara", name: "Ara", gender: "女", category: "Grok 女声", tag: "温暖对话"),
+        VoiceOption(id: "rex", name: "Rex", gender: "男", category: "Grok 男声", tag: "清晰专业"),
+        VoiceOption(id: "sal", name: "Sal", gender: "中", category: "Grok 均衡声", tag: "顺滑均衡"),
+        VoiceOption(id: "leo", name: "Leo", gender: "男", category: "Grok 男声", tag: "浑厚有力"),
+    ]
+
     static let geminiVoices: [VoiceOption] = [
         VoiceOption(id: "Kore", name: "Kore", gender: "女", category: "Gemini 女声", tag: "清亮坚定"),
         VoiceOption(id: "Aoede", name: "Aoede", gender: "女", category: "Gemini 女声", tag: "温婉轻盈"),
@@ -729,6 +737,11 @@ extension VoiceCatalog {
     static func findVolcVoice(id: String, version: VolcVersion) -> VoiceOption? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         return options(forVolc: version).first { $0.id == trimmed }
+    }
+
+    static func findGrokVoice(id: String) -> VoiceOption? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return grokVoices.first { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame }
     }
 
     static func findGeminiVoice(id: String) -> VoiceOption? {
