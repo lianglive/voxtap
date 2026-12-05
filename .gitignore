@@ -1,0 +1,5 @@
+VoxTap.app/
+dist/
+*.zip
+.DS_Store
+config.json
