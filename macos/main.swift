@@ -38,11 +38,12 @@ func log(_ s: String) {
 }
 
 enum ProviderKind: String, Codable, CaseIterable {
-    case openai, volcengine, minimax, gemini, cli
+    case openai, xai, volcengine, minimax, gemini, cli
 
     var menuTitle: String {
         switch self {
         case .openai: return "OpenAI 兼容接口（通用 / 聚合 / 本地）"
+        case .xai: return "Grok (xAI) 语音"
         case .volcengine: return "火山引擎 · 豆包语音"
         case .minimax: return "海螺语音 · MiniMax"
         case .gemini: return "Google Gemini 语音"
@@ -53,6 +54,7 @@ enum ProviderKind: String, Codable, CaseIterable {
     var baseDefaultName: String {
         switch self {
         case .openai: return "OpenAI 语音"
+        case .xai: return "Grok 语音"
         case .volcengine: return "豆包 3.0"
         case .minimax: return "海螺语音"
         case .gemini: return "Gemini 语音"
@@ -66,6 +68,7 @@ enum ProviderKind: String, Codable, CaseIterable {
             return currentURL.lowercased().contains("siliconflow")
                 ? URL(string: "https://cloud.siliconflow.cn/account/ak")
                 : URL(string: "https://platform.openai.com/api-keys")
+        case .xai: return URL(string: "https://console.x.ai/")
         case .volcengine: return URL(string: "https://console.volcengine.com/speech/new/setting/apikeys?projectName=default")
         case .minimax: return minimaxRegion.portalURL
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")
@@ -95,6 +98,8 @@ struct VoiceProfile: Codable, Equatable {
             let local = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
                 || host.hasPrefix("192.168.") || host.hasPrefix("10.")
             return local || filled(apiKey)
+        case .xai:
+            return filled(apiKey) && filled(voice)
         case .volcengine:
             return filled(apiKey) && !VolcengineTTSSession.looksLikeVoiceId(apiKey) && filled(voice)
         case .minimax:
@@ -116,6 +121,8 @@ struct VoiceProfile: Codable, Equatable {
             if !filled(model) { return "请填写模型名称" }
             if !filled(voice) { return "请填写音色名称" }
             return "云端接口需要填写 API Key（本机 127.0.0.1 可留空）"
+        case .xai:
+            return !filled(apiKey) ? "请填写 xAI API Key（xai-…）" : "请选择或输入 Grok 音色 ID"
         case .volcengine:
             if !filled(apiKey) { return "请填写 STEP1 中的 API Key" }
             if VolcengineTTSSession.looksLikeVoiceId(apiKey) { return "API Key 栏误填成了音色代号，请粘贴 STEP1 的密钥" }
@@ -1357,6 +1364,147 @@ final class OpenAIStreamSession: ChunkedPCMSession, URLSessionDataDelegate {
     }
 }
 
+// 2.5) xAI Grok Text-to-Speech API (POST https://api.x.ai/v1/tts, streaming 24kHz 16-bit PCM)
+final class GrokTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
+    private static let endpoint = URL(string: "https://api.x.ai/v1/tts")!
+    private let profile: VoiceProfile
+    private var session: URLSession?
+    private var currentTask: URLSessionDataTask?
+    private var chunkOnData: ((Data) -> Void)?
+    private var chunkOnDone: ((Result<Void, Error>) -> Void)?
+    private var currentText = ""
+    private var didRetryTLS = false
+    private var status = 0
+    private var errBody = Data()
+    private var chunkGotAudio = false
+
+    init(profile: VoiceProfile) {
+        self.profile = profile
+        super.init(initialPlayerRate: cfg.speed, baseSpeed: 1.0, minStartBytes: 24_000)
+    }
+
+    static func buildPayload(text: String, voiceId: String, language: String) -> [String: Any] {
+        let lang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "text": text,
+            "voice_id": voiceId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "language": lang.isEmpty ? "auto" : lang,
+            "output_format": [
+                "codec": "pcm",
+                "sample_rate": 24000,
+            ],
+        ]
+    }
+
+    static func extractErrorMessage(_ data: Data, status: Int) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            if let msg = obj["error"] as? String, !msg.isEmpty { return msg }
+            if let msg = obj["message"] as? String, !msg.isEmpty { return msg }
+        }
+        let snippet = String(decoding: data.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch status {
+        case 401, 403: return "xAI API Key 无效或无权限（\(status)），请检查密钥与余额"
+        case 429: return "xAI 请求过于频繁或额度不足（429）"
+        default: return snippet.isEmpty ? "xAI 接口返回 \(status)" : "xAI 返回 \(status)：\(snippet)"
+        }
+    }
+
+    override func validateConfig() -> String? {
+        guard profile.isReady else { return profile.missingHint }
+        let conf = URLSessionConfiguration.ephemeral
+        conf.httpMaximumConnectionsPerHost = 2
+        conf.timeoutIntervalForRequest = 35
+        session = URLSession(configuration: conf, delegate: self, delegateQueue: .main)
+        return nil
+    }
+
+    override func synthesizeChunk(_ text: String, index: Int, onData: @escaping (Data) -> Void, onDone: @escaping (Result<Void, Error>) -> Void) {
+        currentText = text
+        didRetryTLS = false
+        chunkOnData = onData
+        chunkOnDone = onDone
+        startRequest(text: text)
+    }
+
+    private func startRequest(text: String) {
+        var req = URLRequest(url: Self.endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 35
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let key = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let payload = Self.buildPayload(text: text, voiceId: profile.voice, language: profile.model)
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        status = 0; errBody = Data(); chunkGotAudio = false
+        currentTask = session?.dataTask(with: req)
+        currentTask?.resume()
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if dataTask === currentTask { status = (response as? HTTPURLResponse)?.statusCode ?? 0 }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard dataTask === currentTask else { return }
+        if status == 200 {
+            if !data.isEmpty { chunkGotAudio = true; chunkOnData?(data) }
+        } else {
+            errBody.append(data)
+        }
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard task === currentTask else { return }
+        currentTask = nil
+        guard !ended else { chunkOnData = nil; chunkOnDone = nil; return }
+        if let error {
+            let code = (error as NSError).code
+            if code == NSURLErrorCancelled { chunkOnData = nil; chunkOnDone = nil; return }
+            if !chunkGotAudio && !didRetryTLS && [NSURLErrorSecureConnectionFailed, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut].contains(code) {
+                didRetryTLS = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    guard let self, !self.ended else { return }
+                    self.startRequest(text: self.currentText)
+                }
+                return
+            }
+            let done = chunkOnDone; chunkOnData = nil; chunkOnDone = nil
+            done?(.failure(VoxError("xAI 连接失败：\(error.localizedDescription)")))
+            return
+        }
+        let done = chunkOnDone; chunkOnData = nil; chunkOnDone = nil
+        if status != 200 {
+            done?(.failure(VoxError(Self.extractErrorMessage(errBody, status: status))))
+            return
+        }
+        if !chunkGotAudio {
+            done?(.failure(VoxError("xAI 未返回音频数据")))
+            return
+        }
+        done?(.success(()))
+    }
+
+    override func cancelChunk() {
+        currentTask?.cancel(); currentTask = nil
+        chunkOnData = nil; chunkOnDone = nil
+    }
+
+    override func complete(_ r: Result<Void, Error>) {
+        session?.finishTasksAndInvalidate(); session = nil
+        super.complete(r)
+    }
+
+    override func stop() {
+        super.stop()
+        session?.invalidateAndCancel(); session = nil
+    }
+}
+
 // 3) Volcengine Seed-TTS 3.0 (voice.cn-beijing.volces.com) & 2.0 (openspeech.bytedance.com) streaming HTTP API
 final class VolcengineTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
     private static let v2Endpoint = URL(string: "https://openspeech.bytedance.com/api/v3/tts/unidirectional")!
@@ -2220,6 +2368,7 @@ func makeSession(profile: VoiceProfile?) -> SpeechSession {
     guard let p = profile else { return SystemSpeechSession() }
     switch p.provider {
     case .openai: return OpenAIStreamSession(profile: p)
+    case .xai: return GrokTTSSession(profile: p)
     case .volcengine: return VolcengineTTSSession(profile: p)
     case .minimax: return MiniMaxTTSSession(profile: p)
     case .gemini: return GeminiTTSSession(profile: p)
@@ -2423,6 +2572,10 @@ struct ProfileDraft {
     var discoveredVoices: [VoiceOption] = []
     var isProbing: Bool = false
     var probeStatus: String = ""
+    var xaiKey: String = ""
+    var xaiLanguage: String = "auto"
+    var xaiVoice: String = "eve"
+    var xaiManualVoice: Bool = false
     var volcVersion: VolcVersion = .v3
     var volcAppId: String = ""
     var volcKey: String = ""
@@ -2448,6 +2601,11 @@ struct ProfileDraft {
         switch p.provider {
         case .openai:
             d.openaiURL = p.url; d.openaiKey = p.apiKey; d.openaiModel = p.model; d.openaiVoice = p.voice
+        case .xai:
+            d.xaiKey = p.apiKey
+            d.xaiLanguage = p.model.isEmpty ? "auto" : p.model
+            d.xaiVoice = p.voice.isEmpty ? "eve" : p.voice
+            d.xaiManualVoice = !p.voice.isEmpty && VoiceCatalog.findGrokVoice(id: p.voice) == nil
         case .volcengine:
             let ver = VolcVersion.from(model: p.model, voice: p.voice)
             d.volcVersion = ver
@@ -2483,6 +2641,15 @@ struct ProfileDraft {
                                 appId: "",
                                 model: openaiModel.trimmingCharacters(in: .whitespacesAndNewlines),
                                 voice: openaiVoice.trimmingCharacters(in: .whitespacesAndNewlines),
+                                command: "")
+        case .xai:
+            let lang = xaiLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+            return VoiceProfile(id: pid, name: finalName, provider: .xai,
+                                url: "https://api.x.ai/v1/tts",
+                                apiKey: xaiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                                appId: "",
+                                model: lang.isEmpty ? "auto" : lang,
+                                voice: xaiVoice.trimmingCharacters(in: .whitespacesAndNewlines),
                                 command: "")
         case .volcengine:
             return VoiceProfile(id: pid, name: finalName, provider: .volcengine,
@@ -3035,6 +3202,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         let rowCount: Int
         switch d.provider {
         case .openai: rowCount = 5
+        case .xai: rowCount = d.xaiManualVoice ? 5 : 4
         case .volcengine: rowCount = d.volcManualVoice ? 5 : 4
         case .minimax: rowCount = d.minimaxManualVoice ? 6 : 5
         case .gemini: rowCount = d.geminiManualVoice ? 5 : 4
@@ -3123,6 +3291,60 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 : d.probeStatus
             text(desc, size: 11, color: d.probeStatus.hasPrefix("已探测到") ? .systemGreen : .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
             y += 34
+
+        case .xai:
+            editField("API Key", value: d.xaiKey, placeholder: "xai-…", secure: true, y: 40, in: c) { [weak self] v in self?.draft?.xaiKey = v }
+            editFieldWithMenu("语言", value: d.xaiLanguage, placeholder: "auto（自动检测）", y: 72, in: c, onEdit: { [weak self] v in
+                self?.draft?.xaiLanguage = v
+            }, buildMenu: { [weak self] in
+                let cur = self?.draft?.xaiLanguage ?? "auto"
+                return VoiceCatalog.buildModelMenu(presets: [
+                    ("auto", "auto（自动识别中英多语 · 推荐）"),
+                    ("zh", "zh（中文）"),
+                    ("en", "en（English）"),
+                    ("ja", "ja（日本語）"),
+                    ("ko", "ko（한국어）"),
+                ], currentModel: cur) { [weak self] picked in
+                    self?.onClearNotice()
+                    self?.draft?.xaiLanguage = picked
+                    self?.reload()
+                }
+            })
+            let matchedXai = VoiceCatalog.findGrokVoice(id: d.xaiVoice)
+            let xaiBtnTitle: String = {
+                if d.xaiManualVoice { return "✎ 手动输入自定义音色 ID" }
+                if let m = matchedXai { return m.displayLabel }
+                return d.xaiVoice.isEmpty ? "点击选择音色" : d.xaiVoice
+            }()
+            menuSelectorRow("音色", title: xaiBtnTitle, y: 104, in: c) { [weak self] in
+                let cur = self?.draft ?? ProfileDraft()
+                return VoiceCatalog.buildVoiceMenu(
+                    featuredIds: ["eve", "ara", "rex", "sal", "leo"],
+                    allVoices: VoiceCatalog.grokVoices,
+                    currentId: cur.xaiVoice,
+                    manualItemTitle: "✎ 手动输入自定义 / 复刻音色 ID…",
+                    isManualActive: cur.xaiManualVoice,
+                    onSelect: { [weak self] opt in
+                        self?.onClearNotice()
+                        self?.draft?.xaiManualVoice = false
+                        self?.draft?.xaiVoice = opt.id
+                        self?.reload()
+                    },
+                    onManual: { [weak self] in
+                        self?.onClearNotice()
+                        self?.draft?.xaiManualVoice = true
+                        self?.reload()
+                    }
+                )
+            }
+            if d.xaiManualVoice {
+                editField("音色 ID", value: d.xaiVoice, placeholder: "输入 xAI 自定义音色 ID", y: 136, in: c) { [weak self] v in
+                    self?.draft?.xaiVoice = v
+                }
+            }
+            y += c.frame.height + 10
+            text("走 xAI 官方 /v1/tts 流式接口（24kHz PCM），内置 Eve / Ara / Rex / Sal / Leo 并支持自定义音色。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
+            y += 32
 
         case .volcengine:
             text("版本", size: 12, color: .secondaryLabelColor, x: innerPad, y: 40, w: 58, rowH: 24, in: c)
@@ -3512,13 +3734,15 @@ final class PanelController: NSObject, NSPopoverDelegate {
         auditOne(.home, tag: "home_empty")
 
         let cliSample = VoiceProfile(id: "smoke-1", name: "自定义一", provider: .cli, command: "/usr/bin/say test")
-        let doubaoSample = VoiceProfile(id: "smoke-2", name: "豆包", provider: .cli, command: "/Users/gg/doubao-tts")
-        cfg.profiles = [doubaoSample, cliSample]
+        let localSample = VoiceProfile(id: "smoke-2", name: "本地语音", provider: .cli, command: "/usr/local/bin/my-tts")
+        cfg.profiles = [localSample, cliSample]
         cfg.selectedProfileId = "smoke-2"
         auditOne(.home, tag: "home_multi", renderFile: "home")
 
         draft = ProfileDraft(provider: .openai)
         auditOne(.profileEditor, tag: "editor_openai", renderFile: "editor_openai")
+        draft = ProfileDraft(provider: .xai)
+        auditOne(.profileEditor, tag: "editor_xai", renderFile: "editor_xai")
         var volc3Draft = ProfileDraft(provider: .volcengine)
         volc3Draft.volcVersion = .v3
         draft = volc3Draft
@@ -3859,11 +4083,11 @@ func selfTest() -> Bool {
         check("config round-trip", d.speed == 1.75 && d.activeProfile == p1 && d.profiles.count == 2 && d.profiles[1] == p2)
     } else { check("config round-trip", false) }
 
-    // Migrate user's previous customPipes config ([{"id":"custom-1","name":"豆包",...}]) cleanly
-    let legacyMultiJSON = #"{"engine":"cli","activePipeId":"custom-1","customPipes":[{"id":"custom-1","name":"豆包","command":"/tmp/doubao-tts"}],"speed":1.52}"#
+    // Migrate legacy customPipes config cleanly
+    let legacyMultiJSON = #"{"engine":"cli","activePipeId":"custom-1","customPipes":[{"id":"custom-1","name":"本地语音","command":"/tmp/my-tts"}],"speed":1.52}"#
     if let mig1 = try? JSONDecoder().decode(AppConfig.self, from: Data(legacyMultiJSON.utf8)) {
         check("customPipes migrates cleanly preserving active profile",
-              mig1.activeProfile?.id == "custom-1" && mig1.activeProfile?.name == "豆包" && mig1.activeProfile?.provider == .cli && mig1.activeProfile?.command == "/tmp/doubao-tts" && mig1.speed == 1.52)
+              mig1.activeProfile?.id == "custom-1" && mig1.activeProfile?.name == "本地语音" && mig1.activeProfile?.provider == .cli && mig1.activeProfile?.command == "/tmp/my-tts" && mig1.speed == 1.52)
     } else { check("customPipes migrates cleanly preserving active profile", false) }
 
     if let legacyCLI = try? JSONDecoder().decode(AppConfig.self, from: Data(#"{"engine":"cli","cliCommand":"echo 123"}"#.utf8)) {
@@ -3909,10 +4133,12 @@ func selfTest() -> Bool {
     let volcOk = VoiceProfile(id: "e", name: "x", provider: .volcengine, apiKey: "tok", model: "seed-tts-2.0", voice: "zh_female_wenroutaozi_uranus_bigtts")
     let gemBad = VoiceProfile(id: "f", name: "x", provider: .gemini, apiKey: "", model: "m", voice: "Kore")
     let gemOk = VoiceProfile(id: "g", name: "x", provider: .gemini, apiKey: "AIza-1", model: "m", voice: "Kore")
+    let xaiBad = VoiceProfile(id: "x1", name: "x", provider: .xai, apiKey: "", model: "auto", voice: "eve")
+    let xaiOk = VoiceProfile(id: "x2", name: "x", provider: .xai, apiKey: "xai-test", model: "auto", voice: "eve")
     let cliBad = VoiceProfile(id: "h", name: "x", provider: .cli, command: "  ")
     let cliOk = VoiceProfile(id: "i", name: "x", provider: .cli, command: "say hi")
-    check("all 4 provider readiness guards",
-          !cloudEmpty.isReady && cloudReady.isReady && localReady.isReady && !volcBad.isReady && volcOk.isReady && !gemBad.isReady && gemOk.isReady && !cliBad.isReady && cliOk.isReady)
+    check("all provider readiness guards",
+          !cloudEmpty.isReady && cloudReady.isReady && localReady.isReady && !volcBad.isReady && volcOk.isReady && !gemBad.isReady && gemOk.isReady && !xaiBad.isReady && xaiOk.isReady && !cliBad.isReady && cliOk.isReady)
 
     let b64 = Data([1, 2, 3, 4]).base64EncodedString()
     let vAudio2 = VolcengineTTSSession.parseNDJSONLine(#"{"code":0,"data":"\#(b64)"}"#)
@@ -3951,7 +4177,15 @@ func selfTest() -> Bool {
               case .success(let gd) = gemStream, gd == Data([1, 2, 3, 4]) else { return false }
         return VoiceCatalog.minimaxVoices.count == 327 && VoiceCatalog.findMiniMaxVoice(id: "female-tianmei") != nil
     }()
-    check("Volcengine (542) / MiniMax (327) / Gemini 3.8 stream & auto-probe", vOkAudio2 && vOkAudio3 && vOkReady3 && vOkEnd && vOkErr && vOkErr3 && routeGuard && probeOk && uuidGuard && mmOk)
+    let xaiPayload = GrokTTSSession.buildPayload(text: "hi", voiceId: "eve", language: "")
+    let xaiFmt = xaiPayload["output_format"] as? [String: Any]
+    let xaiCheck = (xaiPayload["voice_id"] as? String) == "eve"
+        && (xaiPayload["language"] as? String) == "auto"
+        && (xaiFmt?["codec"] as? String) == "pcm"
+        && (xaiFmt?["sample_rate"] as? Int) == 24000
+        && VoiceCatalog.grokVoices.count == 5
+        && VoiceCatalog.findGrokVoice(id: "ara") != nil
+    check("Volcengine (542) / MiniMax (327) / Gemini 3.8 / Grok xAI (5) stream & auto-probe", vOkAudio2 && vOkAudio3 && vOkReady3 && vOkEnd && vOkErr && vOkErr3 && routeGuard && probeOk && uuidGuard && mmOk && xaiCheck)
 
     check("speed snaps to 0.01 steps within 1.0-2.0", SpeedScale.snap(1.074) == 1.07 && SpeedScale.snap(0.5) == 1.0 && SpeedScale.snap(9) == 2.0 && SpeedScale.snap(1.366) == 1.37)
     check("speed labels", SpeedScale.format(1.0) == "1.00×" && SpeedScale.format(1.01) == "1.01×" && SpeedScale.format(1.37) == "1.37×" && SpeedScale.format(1.5) == "1.50×" && SpeedScale.format(2.0) == "2.00×")
