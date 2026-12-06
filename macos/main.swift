@@ -6,8 +6,11 @@
 import AppKit
 import AudioToolbox
 import AVFoundation
+import Carbon
 import NaturalLanguage
 import ServiceManagement
+
+let appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
 
 // MARK: - Config & logging
 
@@ -42,23 +45,23 @@ enum ProviderKind: String, Codable, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .openai: return "OpenAI 兼容接口（通用 / 聚合 / 本地）"
-        case .xai: return "Grok (xAI) 语音"
-        case .volcengine: return "火山引擎 · 豆包语音"
-        case .minimax: return "海螺语音 · MiniMax"
-        case .gemini: return "Google Gemini 语音"
-        case .cli: return "自定义本地命令管道"
+        case .openai: return L("OpenAI-Compatible (Cloud / Local)", "OpenAI 兼容接口（通用 / 聚合 / 本地）")
+        case .xai: return L("Grok (xAI) TTS", "Grok (xAI) 语音")
+        case .volcengine: return L("Volcengine · Doubao TTS", "火山引擎 · 豆包语音")
+        case .minimax: return L("MiniMax / Hailuo Speech", "海螺语音 · MiniMax")
+        case .gemini: return L("Google Gemini TTS", "Google Gemini 语音")
+        case .cli: return L("Custom Local Command Pipe", "自定义本地命令管道")
         }
     }
 
     var baseDefaultName: String {
         switch self {
-        case .openai: return "OpenAI 语音"
-        case .xai: return "Grok 语音"
-        case .volcengine: return "豆包 3.0"
-        case .minimax: return "海螺语音"
-        case .gemini: return "Gemini 语音"
-        case .cli: return "自定义"
+        case .openai: return L("OpenAI Voice", "OpenAI 语音")
+        case .xai: return L("Grok Voice", "Grok 语音")
+        case .volcengine: return L("Doubao 3.0", "豆包 3.0")
+        case .minimax: return L("MiniMax Voice", "海螺语音")
+        case .gemini: return L("Gemini Voice", "Gemini 语音")
+        case .cli: return L("Custom", "自定义")
         }
     }
 
@@ -117,22 +120,30 @@ struct VoiceProfile: Codable, Equatable {
         case .openai:
             guard let u = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
                   let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                  let host = u.host, !host.isEmpty else { return "请填写正确的接口地址" }
-            if !filled(model) { return "请填写模型名称" }
-            if !filled(voice) { return "请填写音色名称" }
-            return "云端接口需要填写 API Key（本机 127.0.0.1 可留空）"
+                  let host = u.host, !host.isEmpty else { return L("Please enter a valid endpoint URL", "请填写正确的接口地址") }
+            if !filled(model) { return L("Please enter a model name", "请填写模型名称") }
+            if !filled(voice) { return L("Please enter a voice name", "请填写音色名称") }
+            return L("Cloud endpoints require an API key (localhost can be blank)", "云端接口需要填写 API Key（本机 127.0.0.1 可留空）")
         case .xai:
-            return !filled(apiKey) ? "请填写 xAI API Key（xai-…）" : "请选择或输入 Grok 音色 ID"
+            return !filled(apiKey)
+                ? L("Please enter your xAI API key (xai-…)", "请填写 xAI API Key（xai-…）")
+                : L("Please pick or enter a Grok voice ID", "请选择或输入 Grok 音色 ID")
         case .volcengine:
-            if !filled(apiKey) { return "请填写 STEP1 中的 API Key" }
-            if VolcengineTTSSession.looksLikeVoiceId(apiKey) { return "API Key 栏误填成了音色代号，请粘贴 STEP1 的密钥" }
-            return "请填写音色 ID（或点击下方预设按钮）"
+            if !filled(apiKey) { return L("Please enter your Volcengine API Key", "请填写 STEP1 中的 API Key") }
+            if VolcengineTTSSession.looksLikeVoiceId(apiKey) {
+                return L("That looks like a Voice ID, not an API Key", "API Key 栏误填成了音色代号，请粘贴 STEP1 的密钥")
+            }
+            return L("Please pick or enter a Voice ID", "请填写音色 ID（或点击下方预设按钮）")
         case .minimax:
-            return !filled(apiKey) ? "请填写海螺 / MiniMax API Key" : "请选择模型和音色"
+            return !filled(apiKey)
+                ? L("Please enter your MiniMax API key", "请填写海螺 / MiniMax API Key")
+                : L("Please pick a model and voice", "请选择模型和音色")
         case .gemini:
-            return !filled(apiKey) ? "请填写 Gemini API Key" : "请填写模型和音色"
+            return !filled(apiKey)
+                ? L("Please enter your Gemini API key", "请填写 Gemini API Key")
+                : L("Please pick a model and voice", "请填写模型和音色")
         case .cli:
-            return "请填写命令"
+            return L("Please enter a command", "请填写命令")
         }
     }
 }
@@ -142,16 +153,24 @@ struct AppConfig: Codable {
     var profiles: [VoiceProfile] = []
     var speed: Double = 1.3
     var hotkeyId: String = "control"     // legacy migration only
+    var hotkeyMode: TriggerMode = .singleTap
     var hotkeyMod: ModifierFamily = .control
     var hotkeySide: KeySide = .both
+    var hotkeyCombo: KeyCombo = KeyCombo(keyCode: 1, carbonModifiers: UInt32(optionKey))
+    var hasCustomCombo: Bool = false
+    var recentCopyFallback: Bool = true
+    var clipboardCombo: KeyCombo? = nil
     var readBrackets: Bool = true
     var skipURLs: Bool = true
+    var language: AppLanguage = .system
+    var didShowWelcome: Bool = false
+    var hasEverSpoken: Bool = false
     var didMigrateLegacy: Bool = false
 
     private struct LegacyPipe: Decodable { var id: String; var name: String; var command: String }
 
     enum CodingKeys: String, CodingKey {
-        case selectedProfileId, profiles, speed, hotkeyMod, hotkeySide, readBrackets, skipURLs
+        case selectedProfileId, profiles, speed, hotkeyMode, hotkeyMod, hotkeySide, hotkeyCombo, hasCustomCombo, recentCopyFallback, clipboardCombo, readBrackets, skipURLs, language, didShowWelcome, hasEverSpoken
         // legacy-only decode keys
         case engine, hotkeyId, openaiURL, openaiKey, openaiModel, openaiVoice
         case geminiKey, geminiModel, geminiVoice, cliCommand, customPipes, activePipeId
@@ -175,8 +194,16 @@ struct AppConfig: Codable {
             default: hotkeyMod = .control; hotkeySide = .both
             }
         }
+        hotkeyMode = get(.hotkeyMode, d.hotkeyMode)
+        hotkeyCombo = get(.hotkeyCombo, d.hotkeyCombo)
+        hasCustomCombo = get(.hasCustomCombo, hotkeyMode == .combo)
+        recentCopyFallback = get(.recentCopyFallback, d.recentCopyFallback)
+        clipboardCombo = try? c.decodeIfPresent(KeyCombo.self, forKey: .clipboardCombo)
         readBrackets = get(.readBrackets, d.readBrackets)
         skipURLs = get(.skipURLs, d.skipURLs)
+        language = get(.language, d.language)
+        didShowWelcome = get(.didShowWelcome, c.contains(.profiles))
+        hasEverSpoken = get(.hasEverSpoken, c.contains(.profiles))
 
         if c.contains(.profiles) {
             profiles = get(.profiles, [])
@@ -235,10 +262,18 @@ struct AppConfig: Codable {
         try c.encode(selectedProfileId, forKey: .selectedProfileId)
         try c.encode(profiles, forKey: .profiles)
         try c.encode(speed, forKey: .speed)
+        try c.encode(hotkeyMode, forKey: .hotkeyMode)
         try c.encode(hotkeyMod, forKey: .hotkeyMod)
         try c.encode(hotkeySide, forKey: .hotkeySide)
+        try c.encode(hotkeyCombo, forKey: .hotkeyCombo)
+        try c.encode(hasCustomCombo, forKey: .hasCustomCombo)
+        try c.encode(recentCopyFallback, forKey: .recentCopyFallback)
+        try c.encodeIfPresent(clipboardCombo, forKey: .clipboardCombo)
         try c.encode(readBrackets, forKey: .readBrackets)
         try c.encode(skipURLs, forKey: .skipURLs)
+        try c.encode(language, forKey: .language)
+        try c.encode(didShowWelcome, forKey: .didShowWelcome)
+        try c.encode(hasEverSpoken, forKey: .hasEverSpoken)
     }
 
     static func load() -> AppConfig {
@@ -256,6 +291,232 @@ struct AppConfig: Codable {
 
 var cfg = AppConfig.load()
 let speedChoices: [Double] = [1.0, 1.15, 1.3, 1.4, 1.5, 1.75, 2.0]
+
+enum TriggerMode: String, Codable, CaseIterable {
+    case singleTap
+    case doubleTap
+    case combo
+}
+
+enum KeyCodeNames {
+    private static let map: [Int: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
+        11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T", 18: "1", 19: "2",
+        20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8",
+        29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P", 36: "Return",
+        37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "N",
+        46: "M", 47: ".", 48: "Tab", 49: "Space", 50: "`", 51: "Delete", 53: "Esc",
+        64: "F17", 79: "F18", 80: "F19", 90: "F20", 96: "F5", 97: "F6", 98: "F7", 99: "F3",
+        100: "F8", 101: "F9", 103: "F11", 105: "F13", 106: "F16", 107: "F14", 109: "F10",
+        111: "F12", 113: "F15", 118: "F4", 120: "F2", 122: "F1",
+        123: "←", 124: "→", 125: "↓", 126: "↑",
+    ]
+    private static let fnCodes: Set<Int> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+    static func isFunctionKey(_ code: Int) -> Bool { fnCodes.contains(code) }
+    static func name(for code: Int) -> String { map[code] ?? "Key\(code)" }
+}
+
+struct KeyCombo: Codable, Equatable {
+    var keyCode: Int
+    var carbonModifiers: UInt32
+
+    static let relevantCarbonMask: UInt32 = UInt32(cmdKey | shiftKey | optionKey | controlKey)
+
+    static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var m: UInt32 = 0
+        if flags.contains(.control) { m |= UInt32(controlKey) }
+        if flags.contains(.option) { m |= UInt32(optionKey) }
+        if flags.contains(.shift) { m |= UInt32(shiftKey) }
+        if flags.contains(.command) { m |= UInt32(cmdKey) }
+        return m
+    }
+
+    var displayString: String {
+        var s = ""
+        if (carbonModifiers & UInt32(controlKey)) != 0 { s += "⌃" }
+        if (carbonModifiers & UInt32(optionKey)) != 0 { s += "⌥" }
+        if (carbonModifiers & UInt32(shiftKey)) != 0 { s += "⇧" }
+        if (carbonModifiers & UInt32(cmdKey)) != 0 { s += "⌘" }
+        s += KeyCodeNames.name(for: keyCode)
+        return s
+    }
+}
+
+enum HotkeyValidator {
+    private static let cmdBlockedKeys: Set<Int> = [
+        8, 9, 7, 6, 0, 1, 13, 12, 45, 17, 4, 46, 3, 35, 31, 48, 49, 50,
+    ]
+
+    static func validate(_ combo: KeyCombo,
+                         otherCombo: KeyCombo? = nil,
+                         suspendOwnedHotkeys: () -> Void = {},
+                         resumeOwnedHotkeys: () -> Void = {}) -> Result<Void, VoxError> {
+        let code = combo.keyCode
+        let mods = combo.carbonModifiers & KeyCombo.relevantCarbonMask
+        // Reject modifier-only keycodes
+        if (54...63).contains(code) {
+            return .failure(VoxError(L("Plain keys affect typing — press ⌃/⌥/⇧/⌘, F1–F19, or a key combo", "单按普通键会影响打字，请单按 ⌃/⌥/⇧/⌘、F1–F19 或按下组合键")))
+        }
+        // Layer 1: Require Ctrl/Opt/Cmd unless standalone function key F1-F20
+        let hasPrimaryMod = (mods & UInt32(controlKey | optionKey | cmdKey)) != 0
+        if !hasPrimaryMod && !KeyCodeNames.isFunctionKey(code) {
+            return .failure(VoxError(L("Plain keys affect typing — press ⌃/⌥/⇧/⌘, F1–F19, or a key combo", "单按普通键会影响打字，请单按 ⌃/⌥/⇧/⌘、F1–F19 或按下组合键")))
+        }
+        // Block universal macOS editing/app shortcuts
+        if (mods == UInt32(cmdKey) && cmdBlockedKeys.contains(code))
+            || (mods == UInt32(cmdKey | shiftKey) && code == 6)
+            || (mods == UInt32(cmdKey | optionKey) && code == 53) {
+            return .failure(VoxError(Lfmt("Conflicts with standard shortcut {0}", "与系统基础快捷键 {0} 冲突，请换一个", [combo.displayString])))
+        }
+        // Self-conflict between VoxTap's two shortcuts
+        if let other = otherCombo, other.keyCode == code, (other.carbonModifiers & KeyCombo.relevantCarbonMask) == mods {
+            return .failure(VoxError(L("Already used by VoxTap's other shortcut", "已与 VoxTap 另一个快捷键相同")))
+        }
+        // Layer 2: macOS System Settings enabled symbolic hotkeys
+        var unmanagedArr: Unmanaged<CFArray>?
+        if CopySymbolicHotKeys(&unmanagedArr) == noErr,
+           let arr = unmanagedArr?.takeRetainedValue() as? [[String: Any]] {
+            for item in arr {
+                let enabled = (item[kHISymbolicHotKeyEnabled as String] as? Bool) == true
+                    || (item[kHISymbolicHotKeyEnabled as String] as? Int) == 1
+                guard enabled,
+                      let symCode = item[kHISymbolicHotKeyCode as String] as? Int,
+                      let symMods = item[kHISymbolicHotKeyModifiers as String] as? Int else { continue }
+                let maskedMods = UInt32(symMods) & KeyCombo.relevantCarbonMask
+                if symCode == code && maskedMods == mods {
+                    return .failure(VoxError(Lfmt("{0} is used by macOS System Settings", "{0} 已被 macOS 系统快捷键占用，请换一个", [combo.displayString])))
+                }
+            }
+        }
+        // Layer 3: Exclusive Carbon probe to detect conflicts with other Carbon-registered global hotkeys
+        suspendOwnedHotkeys()
+        defer { resumeOwnedHotkeys() }
+        var probeRef: EventHotKeyRef?
+        let probeID = EventHotKeyID(signature: 0x56545052, id: 99) // 'VTPR'
+        let st = RegisterEventHotKey(UInt32(code), mods, probeID, GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &probeRef)
+        if let r = probeRef { UnregisterEventHotKey(r) }
+        if st == OSStatus(eventHotKeyExistsErr) {
+            return .failure(VoxError(Lfmt("{0} is used by another app", "{0} 已被其他应用全局占用，请换一个", [combo.displayString])))
+        }
+        return .success(())
+    }
+}
+
+final class CarbonHotkeyCenter {
+    static let shared = CarbonHotkeyCenter()
+    private static let signature: OSType = 0x56585450 // 'VXTP'
+    private var handlerRef: EventHandlerRef?
+    private var mainRef: EventHotKeyRef?
+    private var clipRef: EventHotKeyRef?
+    private var isSuspended = false
+
+    var onMainTrigger: (() -> Void)?
+    var onClipboardTrigger: (() -> Void)?
+
+    private func ensureHandler() {
+        guard handlerRef == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, userData -> OSStatus in
+            guard let event, let userData else { return noErr }
+            var hkID = EventHotKeyID()
+            let err = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                        nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
+            guard err == noErr else { return err }
+            let center = Unmanaged<CarbonHotkeyCenter>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async {
+                if hkID.id == 1 { center.onMainTrigger?() }
+                else if hkID.id == 2 { center.onClipboardTrigger?() }
+            }
+            return noErr
+        }, 1, &spec, ctx, &handlerRef)
+    }
+
+    func unregisterAll() {
+        if let r = mainRef { UnregisterEventHotKey(r); mainRef = nil }
+        if let r = clipRef { UnregisterEventHotKey(r); clipRef = nil }
+    }
+
+    func syncWithConfig() {
+        unregisterAll()
+        guard !isSuspended else { return }
+        ensureHandler()
+        if cfg.hotkeyMode == .combo {
+            let id = EventHotKeyID(signature: Self.signature, id: 1)
+            RegisterEventHotKey(UInt32(cfg.hotkeyCombo.keyCode), cfg.hotkeyCombo.carbonModifiers & KeyCombo.relevantCarbonMask,
+                                id, GetApplicationEventTarget(), 0, &mainRef)
+        }
+        if let clip = cfg.clipboardCombo {
+            let id = EventHotKeyID(signature: Self.signature, id: 2)
+            RegisterEventHotKey(UInt32(clip.keyCode), clip.carbonModifiers & KeyCombo.relevantCarbonMask,
+                                id, GetApplicationEventTarget(), 0, &clipRef)
+        }
+    }
+
+    func suspend() {
+        isSuspended = true
+        unregisterAll()
+    }
+
+    func resume() {
+        isSuspended = false
+        syncWithConfig()
+    }
+}
+
+enum UpdateChecker {
+    enum State: Equatable {
+        case idle
+        case checking
+        case upToDate
+        case available(version: String, url: URL)
+        case failed
+    }
+
+    static func isNewer(remote: String, current: String) -> Bool {
+        func parts(_ s: String) -> [Int] {
+            let cleaned = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+            return cleaned.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
+        }
+        let r = parts(remote), c = parts(current)
+        let n = max(r.count, c.count)
+        for i in 0..<n {
+            let rv = i < r.count ? r[i] : 0
+            let cv = i < c.count ? c[i] : 0
+            if rv != cv { return rv > cv }
+        }
+        return false
+    }
+
+    static func check(currentVersion: String = appVersion, completion: @escaping (State) -> Void) {
+        guard let url = URL(string: "https://api.github.com/repos/lianglive/voxtap/releases/latest") else {
+            completion(.failed); return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("VoxTap-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            DispatchQueue.main.async {
+                guard err == nil,
+                      let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                      let data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = obj["tag_name"] as? String else {
+                    completion(.failed); return
+                }
+                let cleanVer = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
+                let html = (obj["html_url"] as? String).flatMap(URL.init(string:))
+                    ?? URL(string: "https://github.com/lianglive/voxtap/releases/latest")!
+                if isNewer(remote: cleanVer, current: currentVersion) {
+                    completion(.available(version: cleanVer, url: html))
+                } else {
+                    completion(.upToDate)
+                }
+            }
+        }.resume()
+    }
+}
 
 /// Trigger key: pick a modifier family and which side(s) count. Tap it (press + release quickly, no other key) to start / stop.
 enum ModifierFamily: String, Codable, CaseIterable {
@@ -280,11 +541,26 @@ enum ModifierFamily: String, Codable, CaseIterable {
         case .command: return .maskCommand
         }
     }
+    static func fromKeyCode(_ code: Int) -> ModifierFamily? {
+        switch code {
+        case 59, 62: return .control
+        case 58, 61: return .option
+        case 56, 60: return .shift
+        case 55, 54: return .command
+        default: return nil
+        }
+    }
 }
 
 enum KeySide: String, Codable, CaseIterable {
     case both, left, right
-    var title: String { switch self { case .both: return "左右均可"; case .left: return "仅左键"; case .right: return "仅右键" } }
+    var title: String {
+        switch self {
+        case .both: return L("Either Side", "左右均可")
+        case .left: return L("Left Only", "仅左键")
+        case .right: return L("Right Only", "仅右键")
+        }
+    }
 }
 
 extension AppConfig {
@@ -307,7 +583,7 @@ extension AppConfig {
         if provider == .cli {
             var n = 1
             while true {
-                let c = "自定义\(AppConfig.chineseIndex(n))"
+                let c = L10n.isChinese ? "自定义\(AppConfig.chineseIndex(n))" : "Custom \(n)"
                 if !used.contains(c) { return c }
                 n += 1
             }
@@ -316,7 +592,7 @@ extension AppConfig {
         if !used.contains(base) { return base }
         var n = 2
         while true {
-            let c = "\(base) \(AppConfig.chineseIndex(n))"
+            let c = L10n.isChinese ? "\(base) \(AppConfig.chineseIndex(n))" : "\(base) \(n)"
             if !used.contains(c) { return c }
             n += 1
         }
@@ -331,10 +607,21 @@ extension AppConfig {
     }
     var hotkeyFlag: CGEventFlags { hotkeyMod.flag }
     var hotkeyDisplayName: String {
-        switch hotkeySide {
-        case .both: return "\(hotkeyMod.title)（左右均可 \(hotkeyMod.symbol)）"
-        case .left: return "左 \(hotkeyMod.title)（\(hotkeyMod.symbol)）"
-        case .right: return "右 \(hotkeyMod.title)（\(hotkeyMod.symbol)）"
+        switch hotkeyMode {
+        case .singleTap:
+            switch hotkeySide {
+            case .both: return Lfmt("{0} (Either {1})", "{0}（左右均可 {1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            case .left: return Lfmt("Left {0} ({1})", "左 {0}（{1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            case .right: return Lfmt("Right {0} ({1})", "右 {0}（{1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            }
+        case .doubleTap:
+            switch hotkeySide {
+            case .both: return Lfmt("2× {0} ({1})", "双击 {0}（{1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            case .left: return Lfmt("2× Left {0} ({1})", "双击左 {0}（{1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            case .right: return Lfmt("2× Right {0} ({1})", "双击右 {0}（{1}）", [hotkeyMod.title, hotkeyMod.symbol])
+            }
+        case .combo:
+            return hotkeyCombo.displayString
         }
     }
 }
@@ -1050,9 +1337,48 @@ final class SystemSpeechSession: NSObject, SpeechSession, AVSpeechSynthesizerDel
     private var restartWork: DispatchWorkItem?
     private var ended = false
 
+    static func detectBCP47Language(for text: String) -> String {
+        let rec = NLLanguageRecognizer()
+        rec.processString(text)
+        if let dom = rec.dominantLanguage {
+            switch dom {
+            case .simplifiedChinese: return "zh-CN"
+            case .traditionalChinese: return "zh-TW"
+            case .japanese: return "ja-JP"
+            case .korean: return "ko-KR"
+            case .english: return "en-US"
+            case .spanish: return "es-ES"
+            case .french: return "fr-FR"
+            case .german: return "de-DE"
+            case .portuguese: return "pt-BR"
+            case .russian: return "ru-RU"
+            default:
+                let raw = dom.rawValue.lowercased()
+                if let match = AVSpeechSynthesisVoice.speechVoices().first(where: {
+                    let l = $0.language.lowercased()
+                    return l == raw || l.hasPrefix(raw + "-")
+                }) {
+                    return match.language
+                }
+            }
+        }
+        for sc in text.unicodeScalars {
+            if (0x3040...0x30FF).contains(sc.value) { return "ja-JP" }
+            if (0xAC00...0xD7AF).contains(sc.value) { return "ko-KR" }
+            if (0x4E00...0x9FFF).contains(sc.value) { return "zh-CN" }
+            if (0x0400...0x04FF).contains(sc.value) { return "ru-RU" }
+        }
+        return "en-US"
+    }
+
     static func bestVoice(lang: String) -> AVSpeechSynthesisVoice? {
-        let vs = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == lang }
-        return vs.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: lang)
+        let all = AVSpeechSynthesisVoice.speechVoices()
+        let exact = all.filter { $0.language.caseInsensitiveCompare(lang) == .orderedSame }
+        if let best = exact.max(by: { $0.quality.rawValue < $1.quality.rawValue }) { return best }
+        let pfx = String(lang.prefix(2)).lowercased() + "-"
+        let broad = all.filter { $0.language.lowercased().hasPrefix(pfx) }
+        if let best = broad.max(by: { $0.quality.rawValue < $1.quality.rawValue }) { return best }
+        return AVSpeechSynthesisVoice(language: lang)
     }
 
     private static func mapRate(_ speed: Double) -> Float {
@@ -1076,8 +1402,8 @@ final class SystemSpeechSession: NSObject, SpeechSession, AVSpeechSynthesizerDel
         let sub = ns.substring(from: offset)
         baseOffset = offset
         let u = AVSpeechUtterance(string: sub)
-        let cjk = sub.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
-        u.voice = SystemSpeechSession.bestVoice(lang: cjk ? "zh-CN" : "en-US")
+        let detected = SystemSpeechSession.detectBCP47Language(for: sub)
+        u.voice = SystemSpeechSession.bestVoice(lang: detected)
         u.rate = SystemSpeechSession.mapRate(rate)
         synth.speak(u)
     }
@@ -1185,7 +1511,9 @@ class ChunkedPCMSession: PCMSession {
 
     override func start(text: String) {
         if let err = validateConfig() { complete(.failure(VoxError(err))); return }
-        chunks = buildChunks(for: text)
+        chunks = buildChunks(for: text).filter { s in
+            s.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+        }
         guard !chunks.isEmpty else { drain(); return }
         player.onLowWatermark = { [weak self] in self?.pump() }
         pump()
@@ -1300,7 +1628,7 @@ final class OpenAIStreamSession: ChunkedPCMSession, URLSessionDataDelegate {
     }
 
     override func synthesizeChunk(_ text: String, index: Int, onData: @escaping (Data) -> Void, onDone: @escaping (Result<Void, Error>) -> Void) {
-        guard let url = reqURL else { onDone(.failure(VoxError("接口地址无效"))); return }
+        guard let url = reqURL else { onDone(.failure(VoxError(L("Invalid endpoint URL", "接口地址无效")))); return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 30
@@ -1337,12 +1665,12 @@ final class OpenAIStreamSession: ChunkedPCMSession, URLSessionDataDelegate {
         guard !ended else { return }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            done?(.failure(VoxError("连接失败：\(error.localizedDescription)")))
+            done?(.failure(VoxError(L("Connection failed: \(error.localizedDescription)", "连接失败：\(error.localizedDescription)"))))
             return
         }
         if status != 200 {
             let snippet = String(decoding: errBody.prefix(200), as: UTF8.self)
-            done?(.failure(VoxError("接口返回 \(status)：\(snippet)")))
+            done?(.failure(VoxError(L("HTTP \(status): \(snippet)", "接口返回 \(status)：\(snippet)"))))
             return
         }
         done?(.success(()))
@@ -1406,9 +1734,9 @@ final class GrokTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         }
         let snippet = String(decoding: data.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         switch status {
-        case 401, 403: return "xAI API Key 无效或无权限（\(status)），请检查密钥与余额"
-        case 429: return "xAI 请求过于频繁或额度不足（429）"
-        default: return snippet.isEmpty ? "xAI 接口返回 \(status)" : "xAI 返回 \(status)：\(snippet)"
+        case 401, 403: return L("Invalid or unauthorized xAI API key (\(status)). Check your key and credits.", "xAI API Key 无效或无权限（\(status)），请检查密钥与余额")
+        case 429: return L("xAI rate limit or quota exceeded (429).", "xAI 请求过于频繁或额度不足（429）")
+        default: return snippet.isEmpty ? L("xAI returned HTTP \(status)", "xAI 接口返回 \(status)") : L("xAI returned \(status): \(snippet)", "xAI 返回 \(status)：\(snippet)")
         }
     }
 
@@ -1474,7 +1802,7 @@ final class GrokTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
                 return
             }
             let done = chunkOnDone; chunkOnData = nil; chunkOnDone = nil
-            done?(.failure(VoxError("xAI 连接失败：\(error.localizedDescription)")))
+            done?(.failure(VoxError(L("xAI connection failed: \(error.localizedDescription)", "xAI 连接失败：\(error.localizedDescription)"))))
             return
         }
         let done = chunkOnDone; chunkOnData = nil; chunkOnDone = nil
@@ -1483,7 +1811,7 @@ final class GrokTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
             return
         }
         if !chunkGotAudio {
-            done?(.failure(VoxError("xAI 未返回音频数据")))
+            done?(.failure(VoxError(L("xAI returned no audio data", "xAI 未返回音频数据"))))
             return
         }
         done?(.success(()))
@@ -1561,35 +1889,41 @@ final class VolcengineTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let errObj = obj["error"] as? [String: Any] {
             let c = (errObj["code"] as? Int) ?? (errObj["status_code"] as? Int) ?? -1
-            let m = (errObj["message"] as? String) ?? (errObj["code"] as? String) ?? "未知错误"
+            let m = (errObj["message"] as? String) ?? (errObj["code"] as? String) ?? L("Unknown error", "未知错误")
             return (c, m)
         }
         let hdr = obj["header"] as? [String: Any]
         let code = (obj["code"] as? Int) ?? (hdr?["code"] as? Int) ?? 0
         guard code != 0, code != 20_000_000 else { return nil }
-        let msg = (obj["message"] as? String) ?? (hdr?["message"] as? String) ?? "未知错误"
+        let msg = (obj["message"] as? String) ?? (hdr?["message"] as? String) ?? L("Unknown error", "未知错误")
         return (code, msg)
     }
 
     static func translateVolcError(code: Int, rawMessage: String, httpStatus: Int, isV3: Bool = true) -> String {
         switch code {
         case 45_000_010, 45_000_030:
-            return "火山引擎未找到\(isV3 ? "豆包 3.0" : "豆包 2.0")开通授权，请确认控制台对应版本已开通且有剩余字数"
+            return L(
+                "Volcengine \(isV3 ? "Doubao 3.0" : "Doubao 2.0") grant not found. Check activation & balance in console.",
+                "火山引擎未找到\(isV3 ? "豆包 3.0" : "豆包 2.0")开通授权，请确认控制台对应版本已开通且有剩余字数"
+            )
         case 55_000_000:
-            return "该音色不属于当前所选的\(isV3 ? " 3.0 " : " 2.0 ")版本，请在音色菜单中重新选择"
+            return L(
+                "This voice does not belong to Doubao \(isV3 ? "3.0" : "2.0"). Please pick another voice.",
+                "该音色不属于当前所选的\(isV3 ? " 3.0 " : " 2.0 ")版本，请在音色菜单中重新选择"
+            )
         case 45_000_000, 45_000_001:
-            return "API Key 无效或无权限，请重新复制「API Key 管理」中的密钥"
+            return L("Invalid or unauthorized Volcengine API key.", "API Key 无效或无权限，请重新复制「API Key 管理」中的密钥")
         default:
             if httpStatus == 401 {
-                return "API Key 鉴权失败（401），请检查密钥是否填写正确"
+                return L("Volcengine API key authentication failed (401).", "API Key 鉴权失败（401），请检查密钥是否填写正确")
             }
             if httpStatus == 403 || httpStatus == 400 || httpStatus == 404 {
                 return isV3
-                    ? "豆包 3.0 请求被拒（\(httpStatus)），请确认 3.0 有剩余额度且所选为 3.0 音色"
-                    : "豆包 2.0 请求被拒（\(httpStatus)），请确认 2.0 有剩余额度且所选为 2.0 音色"
+                    ? L("Doubao 3.0 request rejected (\(httpStatus)). Verify 3.0 quota and voice ID.", "豆包 3.0 请求被拒（\(httpStatus)），请确认 3.0 有剩余额度且所选为 3.0 音色")
+                    : L("Doubao 2.0 request rejected (\(httpStatus)). Verify 2.0 quota and voice ID.", "豆包 2.0 请求被拒（\(httpStatus)），请确认 2.0 有剩余额度且所选为 2.0 音色")
             }
-            if code > 0 { return "火山引擎返回 \(code)：\(rawMessage)" }
-            return "火山引擎错误：\(rawMessage)"
+            if code > 0 { return L("Volcengine error \(code): \(rawMessage)", "火山引擎返回 \(code)：\(rawMessage)") }
+            return L("Volcengine error: \(rawMessage)", "火山引擎错误：\(rawMessage)")
         }
     }
 
@@ -1635,7 +1969,7 @@ final class VolcengineTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         let req: URLRequest
         if useV3Protocol {
             guard let url = VolcengineTTSSession.v3Endpoint(for: voice) else {
-                onDone(.failure(VoxError("无效的 3.0 音色 ID")))
+                onDone(.failure(VoxError(L("Invalid Doubao 3.0 voice ID", "无效的 3.0 音色 ID"))))
                 return
             }
             var r = URLRequest(url: url)
@@ -1731,7 +2065,7 @@ final class VolcengineTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         guard !ended else { return }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            done?(.failure(VoxError("连接失败：\(error.localizedDescription)")))
+            done?(.failure(VoxError(L("Connection failed: \(error.localizedDescription)", "连接失败：\(error.localizedDescription)"))))
             return
         }
 
@@ -1747,7 +2081,7 @@ final class VolcengineTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         }
 
         if let errText { done?(.failure(VoxError(errText))); return }
-        if !chunkGotAudio { done?(.failure(VoxError("火山引擎没有返回音频"))); return }
+        if !chunkGotAudio { done?(.failure(VoxError(L("Volcengine returned no audio", "火山引擎没有返回音频")))); return }
         done?(.success(()))
     }
 
@@ -1810,13 +2144,13 @@ final class MiniMaxTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
     static func translateError(code: Int, msg: String) -> String {
         switch code {
         case 1004, 2049:
-            return "海螺 MiniMax API Key 无效或与所选国内/国际站点不匹配（\(code)）"
+            return L("Invalid MiniMax API key or region mismatch (\(code)).", "海螺 MiniMax API Key 无效或与所选国内/国际站点不匹配（\(code)）")
         case 1008:
-            return "海螺 MiniMax 账户余额或免费额度不足（1008），请前往控制台查看额度"
+            return L("Insufficient MiniMax balance or quota (1008).", "海螺 MiniMax 账户余额或免费额度不足（1008），请前往控制台查看额度")
         case 1002, 1039:
-            return "海螺 MiniMax 请求频率超限（\(code)），请稍后再试"
+            return L("MiniMax rate limit exceeded (\(code)). Try again shortly.", "海螺 MiniMax 请求频率超限（\(code)），请稍后再试")
         default:
-            return "海螺 MiniMax 返回 \(code)：\(msg)"
+            return L("MiniMax error \(code): \(msg)", "海螺 MiniMax 返回 \(code)：\(msg)")
         }
     }
 
@@ -1829,7 +2163,7 @@ final class MiniMaxTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return .success(nil) }
         if let base = obj["base_resp"] as? [String: Any],
            let code = base["status_code"] as? Int, code != 0 {
-            let msg = (base["status_msg"] as? String) ?? "未知错误"
+            let msg = (base["status_msg"] as? String) ?? L("Unknown error", "未知错误")
             return .failure(VoxError(translateError(code: code, rawMessageCompat: msg), code: code))
         }
         if let dataObj = obj["data"] as? [String: Any] {
@@ -1851,14 +2185,14 @@ final class MiniMaxTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         guard profile.isReady else { return profile.missingHint }
         let rawURL = profile.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = rawURL.isEmpty ? MiniMaxRegion.cn.rawValue : rawURL
-        guard let u = URL(string: target) else { return "无效的海螺接口地址" }
+        guard let u = URL(string: target) else { return L("Invalid MiniMax endpoint URL", "无效的海螺接口地址") }
         endpointURL = u
         session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: .main)
         return nil
     }
 
     override func synthesizeChunk(_ text: String, index: Int, onData: @escaping (Data) -> Void, onDone: @escaping (Result<Void, Error>) -> Void) {
-        guard let url = endpointURL else { onDone(.failure(VoxError("无效的海螺接口地址"))); return }
+        guard let url = endpointURL else { onDone(.failure(VoxError(L("Invalid MiniMax endpoint URL", "无效的海螺接口地址")))); return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 30
@@ -1934,16 +2268,16 @@ final class MiniMaxTTSSession: ChunkedPCMSession, URLSessionDataDelegate {
         guard !ended else { return }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            done?(.failure(VoxError("连接失败：\(error.localizedDescription)")))
+            done?(.failure(VoxError(L("Connection failed: \(error.localizedDescription)", "连接失败：\(error.localizedDescription)"))))
             return
         }
         if status != 200 {
             let snippet = String(decoding: errBody.prefix(200), as: UTF8.self)
-            done?(.failure(VoxError("海螺 MiniMax 返回 \(status)：\(snippet)")))
+            done?(.failure(VoxError(L("MiniMax returned \(status): \(snippet)", "海螺 MiniMax 返回 \(status)：\(snippet)"))))
             return
         }
         if let errText = streamErrMsg { done?(.failure(VoxError(errText))); return }
-        if !chunkGotAudio { done?(.failure(VoxError("海螺 MiniMax 没有返回音频"))); return }
+        if !chunkGotAudio { done?(.failure(VoxError(L("MiniMax returned no audio", "海螺 MiniMax 没有返回音频")))); return }
         done?(.success(()))
     }
 
@@ -1977,14 +2311,33 @@ final class GeminiConnectionPool: NSObject, URLSessionDataDelegate {
     private var session: URLSession!
     private var handlers: [Int: Handlers] = [:]
     private var lastWarmAt: Date = .distantPast
+    private var isSleeping = false
 
-    private override init() {
-        super.init()
+    private static func makeSession(delegate: URLSessionDataDelegate) -> URLSession {
         let conf = URLSessionConfiguration.ephemeral
         conf.httpMaximumConnectionsPerHost = 4
         conf.timeoutIntervalForRequest = 45
         conf.waitsForConnectivity = false
-        session = URLSession(configuration: conf, delegate: self, delegateQueue: .main)
+        return URLSession(configuration: conf, delegate: delegate, delegateQueue: .main)
+    }
+
+    private override init() {
+        super.init()
+        session = Self.makeSession(delegate: self)
+    }
+
+    func setSleeping(_ sleeping: Bool, shouldWarm: Bool) {
+        if sleeping {
+            isSleeping = true
+            return
+        }
+        isSleeping = false
+        if handlers.isEmpty {
+            session.invalidateAndCancel()
+            session = Self.makeSession(delegate: self)
+        }
+        lastWarmAt = .distantPast
+        if shouldWarm { warmIfNeeded(force: true) }
     }
 
     func startTask(with req: URLRequest, handlers h: Handlers) -> URLSessionDataTask {
@@ -2003,6 +2356,7 @@ final class GeminiConnectionPool: NSObject, URLSessionDataDelegate {
 
     /// Keeps TLS 1.3 + HTTP/2 connection warm while a Gemini profile is active.
     func warmIfNeeded(force: Bool = false) {
+        if isSleeping && !force { return }
         guard force || Date().timeIntervalSince(lastWarmAt) >= 28 else { return }
         lastWarmAt = Date()
         var req = URLRequest(url: GeminiConnectionPool.pingURL)
@@ -2071,8 +2425,8 @@ final class GeminiTTSSession: ChunkedPCMSession {
               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return .success(nil) }
         if let errObj = obj["error"] as? [String: Any] {
             let code = (errObj["code"] as? Int) ?? 400
-            let msg = (errObj["message"] as? String) ?? "Gemini 错误"
-            return .failure(VoxError("Gemini 返回 \(code)：\(msg)", code: code))
+            let msg = (errObj["message"] as? String) ?? L("Gemini error", "Gemini 错误")
+            return .failure(VoxError(L("Gemini returned \(code): \(msg)", "Gemini 返回 \(code)：\(msg)"), code: code))
         }
         if let delta = obj["delta"] as? [String: Any],
            let b64 = delta["data"] as? String, !b64.isEmpty,
@@ -2096,7 +2450,7 @@ final class GeminiTTSSession: ChunkedPCMSession {
             modelIdx = 0
         } else {
             guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent") else {
-                return "无效的模型名"
+                return L("Invalid model name", "无效的模型名")
             }
             endpointURL = url
             candidateModels = [m]
@@ -2111,7 +2465,7 @@ final class GeminiTTSSession: ChunkedPCMSession {
     }
 
     private func performRequest(text: String, onData: @escaping (Data) -> Void, onDone: @escaping (Result<Void, Error>) -> Void) {
-        guard let url = endpointURL else { onDone(.failure(VoxError("无效的模型名"))); return }
+        guard let url = endpointURL else { onDone(.failure(VoxError(L("Invalid model name", "无效的模型名")))); return }
         let modelName = candidateModels[min(modelIdx, max(0, candidateModels.count - 1))]
         let voiceName = profile.voice.trimmingCharacters(in: .whitespacesAndNewlines)
         var req = URLRequest(url: url)
@@ -2154,12 +2508,12 @@ final class GeminiTTSSession: ChunkedPCMSession {
                     self.task = nil
                     if let err {
                         if (err as NSError).code == NSURLErrorCancelled { return }
-                        onDone(.failure(VoxError("连接失败：\(err.localizedDescription)")))
+                        onDone(.failure(VoxError(L("Connection failed: \(err.localizedDescription)", "连接失败：\(err.localizedDescription)"))))
                         return
                     }
                     let data = self.errBody; self.errBody = Data()
                     guard self.status == 200 else {
-                        onDone(.failure(VoxError("Gemini 返回 \(self.status)：\(String(decoding: data.prefix(200), as: UTF8.self))")))
+                        onDone(.failure(VoxError(L("Gemini returned \(self.status): \(String(decoding: data.prefix(200), as: UTF8.self))", "Gemini 返回 \(self.status)：\(String(decoding: data.prefix(200), as: UTF8.self))"))))
                         return
                     }
                     guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2168,7 +2522,7 @@ final class GeminiTTSSession: ChunkedPCMSession {
                           let parts = content["parts"] as? [[String: Any]],
                           let inline = parts.first?["inlineData"] as? [String: Any],
                           let b64 = inline["data"] as? String, let pcm = Data(base64Encoded: b64), !pcm.isEmpty else {
-                        onDone(.failure(VoxError("Gemini 没有返回音频")))
+                        onDone(.failure(VoxError(L("Gemini returned no audio", "Gemini 没有返回音频"))))
                         return
                     }
                     onData(pcm)
@@ -2229,7 +2583,7 @@ final class GeminiTTSSession: ChunkedPCMSession {
                 }
                 return
             }
-            done?(.failure(VoxError("连接失败：\(error.localizedDescription)")))
+            done?(.failure(VoxError(L("Connection failed: \(error.localizedDescription)", "连接失败：\(error.localizedDescription)"))))
             return
         }
 
@@ -2245,19 +2599,19 @@ final class GeminiTTSSession: ChunkedPCMSession {
 
         if status != 200 {
             if status == 429 {
-                done?(.failure(VoxError("Gemini 今日免费请求次数已用完（免费版每模型每日有限额），明天自动恢复")))
+                done?(.failure(VoxError(L("Gemini daily free quota reached (resets tomorrow).", "Gemini 今日免费请求次数已用完（免费版每模型每日有限额），明天自动恢复"))))
                 return
             }
             if let d = try? JSONSerialization.jsonObject(with: errBody) as? [String: Any],
                let errObj = d["error"] as? [String: Any], let msg = errObj["message"] as? String {
-                done?(.failure(VoxError("Gemini 返回 \(status)：\(msg)")))
+                done?(.failure(VoxError(L("Gemini returned \(status): \(msg)", "Gemini 返回 \(status)：\(msg)"))))
             } else {
-                done?(.failure(VoxError("Gemini 返回 \(status)：\(String(decoding: errBody.prefix(200), as: UTF8.self))")))
+                done?(.failure(VoxError(L("Gemini returned \(status): \(String(decoding: errBody.prefix(200), as: UTF8.self))", "Gemini 返回 \(status)：\(String(decoding: errBody.prefix(200), as: UTF8.self))"))))
             }
             return
         }
         if let errText = streamErrMsg { done?(.failure(VoxError(errText))); return }
-        if !chunkGotAudio { done?(.failure(VoxError("Gemini 没有返回音频"))); return }
+        if !chunkGotAudio { done?(.failure(VoxError(L("Gemini returned no audio", "Gemini 没有返回音频")))); return }
         done?(.success(()))
     }
 
@@ -2283,7 +2637,7 @@ final class CLISpeechSession: ChunkedPCMSession {
 
     override func validateConfig() -> String? {
         let cmd = profileCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return "请先在配置中填写命令" }
+        guard !cmd.isEmpty else { return L("Please enter a command in settings", "请先在配置中填写命令") }
         activeCmd = cmd
         return nil
     }
@@ -2334,7 +2688,7 @@ final class CLISpeechSession: ChunkedPCMSession {
                     let errStr = String(decoding: stderrData.prefix(200), as: UTF8.self)
                     lock.unlock()
                     if hasAudio { onDone(.success(())) }
-                    else { onDone(.failure(VoxError("命令没有输出音频\(errStr.isEmpty ? "" : "：\(errStr)")"))) }
+                    else { onDone(.failure(VoxError(L("Command produced no audio\(errStr.isEmpty ? "" : ": \(errStr)")", "命令没有输出音频\(errStr.isEmpty ? "" : "：\(errStr)")")))) }
                 }
             } else {
                 lock.lock(); gotBytes += d.count; lock.unlock()
@@ -2347,7 +2701,7 @@ final class CLISpeechSession: ChunkedPCMSession {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            onDone(.failure(VoxError("无法运行命令：\(error.localizedDescription)")))
+            onDone(.failure(VoxError(L("Failed to run command: \(error.localizedDescription)", "无法运行命令：\(error.localizedDescription)"))))
             return
         }
         process = p
@@ -2378,6 +2732,51 @@ func makeSession(profile: VoiceProfile?) -> SpeechSession {
 
 // MARK: - Selected text
 
+final class ClipboardTracker {
+    static let shared = ClipboardTracker()
+    private static let ignoredTypes: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+    ]
+    private var lastKnownChangeCount = NSPasteboard.general.changeCount
+    private var lastUserCopyAt: Date?
+
+    func syncInternalCount(_ count: Int) {
+        lastKnownChangeCount = count
+    }
+
+    private func isIgnored(_ pb: NSPasteboard) -> Bool {
+        let types = Set(pb.types ?? [])
+        return !types.isDisjoint(with: Self.ignoredTypes)
+    }
+
+    func poll() {
+        let pb = NSPasteboard.general
+        let cur = pb.changeCount
+        guard cur != lastKnownChangeCount else { return }
+        lastKnownChangeCount = cur
+        if isIgnored(pb) { return }
+        if let s = pb.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastUserCopyAt = Date()
+        }
+    }
+
+    func freshUserCopiedText(maxAge: TimeInterval = 8.0) -> String? {
+        poll()
+        guard let t = lastUserCopyAt, Date().timeIntervalSince(t) <= maxAge else { return nil }
+        return currentSafeClipboardText()
+    }
+
+    func currentSafeClipboardText() -> String? {
+        let pb = NSPasteboard.general
+        if isIgnored(pb) { return nil }
+        guard let s = pb.string(forType: .string) else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 enum Selection {
     private static let transientTypes = [
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
@@ -2386,7 +2785,12 @@ enum Selection {
     private static let vscodeDataType = NSPasteboard.PasteboardType("vscode-editor-data")
 
     static func text() -> String? {
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.dt.Xcode", let ax = viaAccessibility(), ax.isEmpty { return nil }
+        let bid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        if bid == "com.apple.finder" { return viaAccessibility() }
+        if bid == "com.apple.dt.Xcode", let ax = viaAccessibility(), ax.isEmpty { return nil }
+        if bid == "com.apple.Terminal", let ax = viaAccessibility(), !ax.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ax
+        }
         if let s = viaCopy(), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return s }
         return viaAccessibility()
     }
@@ -2401,7 +2805,8 @@ enum Selection {
         return sel as? String
     }
 
-    /// Simulates ⌘C, then restores the clipboard exactly (marked transient so clipboard managers ignore it).
+    /// Simulates ⌘C using an isolated .privateState source so physical modifier keys never leak into ⌃⌘C,
+    /// then restores the clipboard exactly (marked transient so clipboard managers and ClipboardTracker ignore it).
     private static func viaCopy() -> String? {
         let pb = NSPasteboard.general
         let saved: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
@@ -2410,7 +2815,7 @@ enum Selection {
             return d
         }
         let before = pb.changeCount
-        let src = CGEventSource(stateID: .combinedSessionState)
+        let src = CGEventSource(stateID: .privateState)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: down)
             e?.flags = .maskCommand
@@ -2437,6 +2842,7 @@ enum Selection {
                 for t in transientTypes { items[0].setData(Data(), forType: t) }
                 pb.writeObjects(items)
             }
+            ClipboardTracker.shared.syncInternalCount(pb.changeCount)
         }
         return result
     }
@@ -2484,16 +2890,97 @@ final class HoverRow: FlippedView {
     }
 }
 
-/// Frosted-glass speed slider: 1.00× … 2.00× in 0.01 steps.
+enum Theme {
+    static let emerald = NSColor(srgbRed: 0.180, green: 0.722, blue: 0.541, alpha: 1.0)      // #2EB88A
+    static let emeraldDeep = NSColor(srgbRed: 0.086, green: 0.588, blue: 0.424, alpha: 1.0)  // #16966C
+    static let emeraldBright = NSColor(srgbRed: 0.290, green: 0.890, blue: 0.710, alpha: 1.0)// #4AE3B5
+    static let overdrive = NSColor(srgbRed: 1.0, green: 0.36, blue: 0.38, alpha: 1.0)        // #FF5C61
+    static let accent = NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? emerald : emeraldDeep
+    }
+}
+
+/// Interactive Studio Emerald speed slider: 1.00× … 2.00× in 0.01 steps.
+/// - 1.00×..1.29×: calm matte Studio Emerald capsule
+/// - 1.30×..1.99×: animated musical notes (♪ ♫ ♬) + micro-sparkles flowing left-to-right, faster with speed
+/// - 2.00×: awakened Overdrive Plasma form with high-speed golden notes & speed streaks
 final class GlassSlider: NSView {
-    var value: Double = 1.3 { didSet { needsDisplay = true } }
+    static var animTimeForTest: Double?
+    private struct NoteSpec {
+        let glyph: String
+        let xSeed: CGFloat
+        let ySeed: CGFloat
+        let speedMul: Double
+        let hopFreq: Double
+        let size: CGFloat
+    }
+    private static let notes: [NoteSpec] = [
+        NoteSpec(glyph: "♪", xSeed: 0.04, ySeed: -0.35, speedMul: 0.92, hopFreq: 3.2, size: 10.5),
+        NoteSpec(glyph: "♫", xSeed: 0.17, ySeed:  0.30, speedMul: 1.08, hopFreq: 3.8, size: 10.0),
+        NoteSpec(glyph: "♪", xSeed: 0.31, ySeed: -0.22, speedMul: 1.00, hopFreq: 3.5, size: 9.5),
+        NoteSpec(glyph: "♬", xSeed: 0.45, ySeed:  0.28, speedMul: 1.15, hopFreq: 4.1, size: 10.0),
+        NoteSpec(glyph: "♪", xSeed: 0.59, ySeed: -0.30, speedMul: 0.96, hopFreq: 3.4, size: 10.5),
+        NoteSpec(glyph: "♫", xSeed: 0.73, ySeed:  0.22, speedMul: 1.12, hopFreq: 3.9, size: 9.5),
+        NoteSpec(glyph: "♪", xSeed: 0.86, ySeed: -0.18, speedMul: 1.04, hopFreq: 3.6, size: 10.0),
+        NoteSpec(glyph: "♬", xSeed: 0.94, ySeed:  0.32, speedMul: 1.20, hopFreq: 4.4, size: 9.5),
+        NoteSpec(glyph: "♪", xSeed: 0.24, ySeed:  0.00, speedMul: 1.25, hopFreq: 4.6, size: 9.0),
+    ]
+    private static let sparkSeeds: [(x: CGFloat, y: CGFloat, mul: Double, r: CGFloat)] = [
+        (0.08, 0.22, 1.30, 1.3), (0.19, 0.76, 1.05, 1.1), (0.29, 0.34, 1.45, 1.4),
+        (0.41, 0.72, 1.18, 1.2), (0.52, 0.25, 1.38, 1.5), (0.63, 0.68, 1.12, 1.1),
+        (0.74, 0.30, 1.42, 1.3), (0.85, 0.75, 1.24, 1.2), (0.93, 0.48, 1.50, 1.4),
+        (0.14, 0.52, 1.22, 1.0), (0.47, 0.50, 1.35, 1.1), (0.68, 0.55, 1.28, 1.2),
+    ]
+
+    var value: Double = 1.3 {
+        didSet {
+            syncAnimationTimer()
+            needsDisplay = true
+        }
+    }
     var onChange: ((Double) -> Void)?
     var onCommit: (() -> Void)?
+
+    private var animTimer: Timer?
+    private var animPhase: Double = 0
+    private var lastTick: CFTimeInterval = CACurrentMediaTime()
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAnimationTimer()
+    }
+
+    deinit {
+        animTimer?.invalidate()
+    }
+
+    private func syncAnimationTimer() {
+        let shouldAnimate = (window != nil) && (value >= 1.30) && (Self.animTimeForTest == nil)
+        if shouldAnimate {
+            if animTimer == nil {
+                lastTick = CACurrentMediaTime()
+                let t = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    let now = CACurrentMediaTime()
+                    let dt = min(0.05, max(0.001, now - self.lastTick))
+                    self.lastTick = now
+                    self.animPhase += dt
+                    self.needsDisplay = true
+                }
+                RunLoop.main.add(t, forMode: .common)
+                animTimer = t
+            }
+        } else {
+            animTimer?.invalidate()
+            animTimer = nil
+        }
+    }
 
     private func update(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        let r: CGFloat = 9
+        let r: CGFloat = 11
         let t = Double((p.x - r) / max(1, bounds.width - r * 2))
         let v = SpeedScale.snap(1.0 + t)
         if v != value { value = v; onChange?(v) }
@@ -2503,27 +2990,147 @@ final class GlassSlider: NSView {
     override func mouseUp(with event: NSEvent) { onCommit?() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let r: CGFloat = 9, x0 = r, x1 = bounds.width - r, cy = bounds.height / 2
-        let groove = NSRect(x: 0, y: cy - 4, width: bounds.width, height: 8)
-        NSColor.labelColor.withAlphaComponent(0.13).setFill()
-        NSBezierPath(roundedRect: groove, xRadius: 4, yRadius: 4).fill()
+        let trackH: CGFloat = 18
+        let trackR: CGFloat = trackH / 2
+        let r: CGFloat = 11
+        let x0 = r
+        let x1 = bounds.width - r
+        let cy = bounds.height / 2
         let tx = x0 + CGFloat(value - 1.0) * (x1 - x0)
-        let fill = NSBezierPath(roundedRect: NSRect(x: 0, y: cy - 4, width: max(8, tx), height: 8), xRadius: 4, yRadius: 4)
-        NSGradient(colors: [NSColor.systemTeal, NSColor.systemBlue])?.draw(in: fill, angle: 0)
-        NSColor.white.withAlphaComponent(0.55).setFill()
-        for i in 0...4 {
-            let px = x0 + CGFloat(i) * 0.25 * (x1 - x0)
-            if px > tx + 4 { NSBezierPath(ovalIn: NSRect(x: px - 1.5, y: cy - 1.5, width: 3, height: 3)).fill() }
+        let groove = NSRect(x: 0, y: cy - trackR, width: bounds.width, height: trackH)
+        let groovePath = NSBezierPath(roundedRect: groove, xRadius: trackR, yRadius: trackR)
+
+        let isMax = value >= 1.999
+        let intensity = max(0.0, min(1.0, (value - 1.30) / 0.70))
+        let tNow = Self.animTimeForTest ?? animPhase
+
+        // Awakened 2.00× subtle outer plasma aura
+        if isMax {
+            NSGraphicsContext.saveGraphicsState()
+            let pulse = 0.28 + 0.14 * sin(tNow * 5.2)
+            let aura = NSShadow()
+            aura.shadowColor = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.32, alpha: CGFloat(pulse))
+            aura.shadowBlurRadius = 10
+            aura.shadowOffset = .zero
+            aura.set()
+            NSColor(srgbRed: 1.0, green: 0.45, blue: 0.35, alpha: 0.25).setFill()
+            groovePath.fill()
+            NSGraphicsContext.restoreGraphicsState()
         }
+
+        // Unfilled groove
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        groovePath.fill()
+
+        // Subtle unfilled milestone dots (25%, 50%, 75%, 100%)
+        NSColor.labelColor.withAlphaComponent(0.26).setFill()
+        for i in 1...4 {
+            let px = x0 + CGFloat(i) * 0.25 * (x1 - x0)
+            if px > tx + r + 3 {
+                NSBezierPath(ovalIn: NSRect(x: px - 1.75, y: cy - 1.75, width: 3.5, height: 3.5)).fill()
+            }
+        }
+
+        // Filled capsule clipped inside groove
+        let fillW = min(bounds.width, max(trackH, tx + r * 0.45))
+        let fillRect = NSRect(x: 0, y: cy - trackR, width: fillW, height: trackH)
+        let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: trackR, yRadius: trackR)
+
+        NSGraphicsContext.saveGraphicsState()
+        groovePath.addClip()
+        fillPath.addClip()
+
+        if isMax {
+            // Awakened 2.00× Overdrive Plasma gradient
+            let c1 = NSColor(srgbRed: 1.00, green: 0.28, blue: 0.49, alpha: 1.0) // #FF477E
+            let c2 = NSColor(srgbRed: 1.00, green: 0.48, blue: 0.22, alpha: 1.0) // #FF7B39
+            let c3 = NSColor(srgbRed: 1.00, green: 0.78, blue: 0.27, alpha: 1.0) // #FFC845
+            NSGradient(colors: [c1, c2, c3])?.draw(in: fillRect, angle: 0)
+        } else if value >= 1.30 {
+            // Energized Studio Emerald gradient
+            let c1 = NSColor(srgbRed: 0.098, green: 0.529, blue: 0.388, alpha: 1.0)
+            let c2 = Theme.emerald
+            let c3 = Theme.emeraldBright.blended(withFraction: CGFloat(1.0 - intensity * 0.75), of: Theme.emerald) ?? Theme.emerald
+            NSGradient(colors: [c1, c2, c3])?.draw(in: fillRect, angle: 0)
+        } else {
+            // Calm 1.00×..1.29× matte Studio Emerald
+            let c1 = NSColor(srgbRed: 0.118, green: 0.557, blue: 0.408, alpha: 1.0)
+            NSGradient(colors: [c1, Theme.emerald])?.draw(in: fillRect, angle: 0)
+        }
+
+        // Flowing musical notes + luminous stardust particles for 1.30×+
+        if value >= 1.30 {
+            let span = max(24.0, tx - r + 6.0)
+            let baseSpeed: Double = isMax ? 185.0 : (26.0 + pow(intensity, 1.35) * 125.0)
+            let sparkCount = isMax ? Self.sparkSeeds.count : max(3, Int(round(3.0 + intensity * 9.0)))
+            let noteCount = isMax ? Self.notes.count : max(3, Int(round(3.0 + intensity * 6.0)))
+
+            // 1. Micro-stardust & (at 2.00×) high-speed plasma streaks
+            for i in 0..<sparkCount {
+                let sp = Self.sparkSeeds[i]
+                let travel = Double(sp.x) * Double(bounds.width) + tNow * baseSpeed * sp.mul
+                let px = CGFloat(travel.truncatingRemainder(dividingBy: Double(span + 20.0))) - 8.0
+                if px > tx - r + 2 { continue }
+                let py = groove.minY + 3.0 + sp.y * (trackH - 6.0)
+                let twinkle = 0.55 + 0.45 * sin(tNow * (isMax ? 9.0 : 4.5) + Double(i) * 1.7)
+                let alpha = CGFloat((isMax ? 0.92 : (0.28 + intensity * 0.58)) * twinkle)
+                if isMax {
+                    NSColor(srgbRed: 1.0, green: 0.97, blue: 0.85, alpha: alpha).setFill()
+                    let streakW: CGFloat = 6.0 + sp.r * 3.0
+                    NSBezierPath(roundedRect: NSRect(x: px - streakW, y: py - 0.85, width: streakW, height: 1.7), xRadius: 0.85, yRadius: 0.85).fill()
+                } else {
+                    NSColor.white.withAlphaComponent(alpha).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: px - sp.r, y: py - sp.r, width: sp.r * 2, height: sp.r * 2)).fill()
+                }
+            }
+
+            // 2. Flowing musical notes (♪ ♫ ♬) hopping smoothly from left to right
+            for i in 0..<noteCount {
+                let n = Self.notes[i]
+                let travel = Double(n.xSeed) * Double(bounds.width) + tNow * baseSpeed * n.speedMul
+                let px = CGFloat(travel.truncatingRemainder(dividingBy: Double(span + 28.0))) - 14.0
+                if px > tx - r - 1 { continue }
+                let amp: Double = isMax ? 3.4 : (1.1 + intensity * 2.1)
+                let freq = n.hopFreq * (isMax ? 2.1 : (0.9 + intensity * 0.95))
+                let dy = CGFloat(sin(tNow * freq + Double(i) * 1.4) * amp)
+                let py = cy + n.ySeed * 3.0 + dy - n.size * 0.58
+                let alpha = CGFloat(isMax ? 0.95 : (0.34 + intensity * 0.58))
+                let noteColor = isMax
+                    ? NSColor(srgbRed: 1.0, green: 0.98, blue: 0.90, alpha: alpha)
+                    : NSColor.white.withAlphaComponent(alpha)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: n.size, weight: .semibold),
+                    .foregroundColor: noteColor,
+                ]
+                (n.glyph as NSString).draw(at: NSPoint(x: px, y: py), withAttributes: attrs)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Crisp subtle border on groove
+        NSColor.labelColor.withAlphaComponent(0.09).setStroke()
+        groovePath.lineWidth = 0.6
+        groovePath.stroke()
+
+        // Round white tactile thumb (22x22)
         let thumb = NSRect(x: tx - r, y: cy - r, width: r * 2, height: r * 2)
         NSGraphicsContext.saveGraphicsState()
-        let sh = NSShadow(); sh.shadowColor = NSColor.black.withAlphaComponent(0.35); sh.shadowBlurRadius = 4; sh.shadowOffset = NSSize(width: 0, height: -1)
+        let sh = NSShadow()
+        sh.shadowColor = isMax
+            ? NSColor(srgbRed: 1.0, green: 0.45, blue: 0.25, alpha: 0.55)
+            : NSColor.black.withAlphaComponent(0.32)
+        sh.shadowBlurRadius = isMax ? 7 : 4
+        sh.shadowOffset = NSSize(width: 0, height: -1)
         sh.set()
         NSColor.white.setFill()
         NSBezierPath(ovalIn: thumb).fill()
         NSGraphicsContext.restoreGraphicsState()
-        NSColor.black.withAlphaComponent(0.12).setStroke()
-        let ring = NSBezierPath(ovalIn: thumb.insetBy(dx: 0.5, dy: 0.5)); ring.lineWidth = 0.5; ring.stroke()
+
+        let ringColor = isMax ? Theme.overdrive.withAlphaComponent(0.75) : NSColor.black.withAlphaComponent(0.12)
+        ringColor.setStroke()
+        let ring = NSBezierPath(ovalIn: thumb.insetBy(dx: 0.5, dy: 0.5))
+        ring.lineWidth = isMax ? 1.2 : 0.5
+        ring.stroke()
     }
 }
 
@@ -2560,6 +3167,72 @@ final class ClosureSegmentedControl: NSSegmentedControl {
     @objc func fire() { handler?(selectedSegment) }
 }
 
+final class ShortcutInputBox: FlippedView {
+    var onClick: (() -> Void)?
+    private let isRec: Bool
+    private let label: NSTextField
+    private let iconView: NSImageView
+
+    init(frame: NSRect, isRecording: Bool, displayValue: String, placeholder: String, livePreview: String) {
+        self.isRec = isRecording
+        self.iconView = NSImageView(frame: NSRect(x: 10, y: round((frame.height - 14) / 2), width: 14, height: 14))
+        self.label = NSTextField(labelWithString: "")
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.borderWidth = isRecording ? 1.5 : 1.0
+
+        let cfgSym = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        iconView.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: nil)?.withSymbolConfiguration(cfgSym)
+        iconView.contentTintColor = isRecording ? Theme.accent : .secondaryLabelColor
+        addSubview(iconView)
+
+        label.frame = NSRect(x: 28, y: round((frame.height - 16) / 2), width: max(20, frame.width - 36), height: 16)
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        if isRecording {
+            label.stringValue = livePreview.isEmpty ? placeholder : livePreview
+            label.font = .systemFont(ofSize: 12, weight: livePreview.isEmpty ? .regular : .semibold)
+            label.textColor = Theme.accent
+        } else if !displayValue.isEmpty {
+            label.stringValue = displayValue
+            label.font = .systemFont(ofSize: 12, weight: .semibold)
+            label.textColor = .labelColor
+        } else {
+            label.stringValue = placeholder
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .secondaryLabelColor
+        }
+        addSubview(label)
+        refreshColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refreshColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = (isRec ? Theme.accent : NSColor.labelColor.withAlphaComponent(0.14)).cgColor
+            layer?.backgroundColor = (isRec
+                ? Theme.accent.withAlphaComponent(0.12)
+                : NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    func updateLivePreview(_ preview: String, fallback: String) {
+        label.stringValue = preview.isEmpty ? fallback : preview
+        label.font = .systemFont(ofSize: 12, weight: preview.isEmpty ? .regular : .semibold)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+}
+
 struct ProfileDraft {
     var editingId: String? = nil
     var name: String = ""
@@ -2572,6 +3245,7 @@ struct ProfileDraft {
     var discoveredVoices: [VoiceOption] = []
     var isProbing: Bool = false
     var probeStatus: String = ""
+    var probeSucceeded: Bool = false
     var xaiKey: String = ""
     var xaiLanguage: String = "auto"
     var xaiVoice: String = "eve"
@@ -2688,6 +3362,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     static let draftRetention: TimeInterval = 180
 
+    enum RecordTarget: Equatable { case main, clipboard }
+
     private(set) var popover: NSPopover?
     private(set) var scrollView: NSScrollView?
     private var isClosing = false
@@ -2696,31 +3372,59 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var lastDismissedRoute: Route = .home
     private var lastDismissedAt: Date?
     private var fieldDelegates: [FieldEditDelegate] = []
+    private var recordTarget: RecordTarget?
+    private var keyMonitor: Any?
+    private var mouseMonitor: Any?
+    private var outsideClickMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
+    private weak var anchorButton: NSButton?
+    private weak var activeInputBox: ShortcutInputBox?
+    private var pendingSingleModCode: Int?
+    private var sawMultiOrKeyInGesture: Bool = false
+    private var liveModPreview: String = ""
+    private var hotkeyHint: String = ""
+    private var hotkeyHintIsError: Bool = false
+    private var updateState: UpdateChecker.State = .idle
 
     private let root = FlippedView()
     private let W: CGFloat = 336
     private let outerPad: CGFloat = 14
     private let innerPad: CGFloat = 14
-    private let maxPopoverH: CGFloat = 520
+    var maxPopoverH: CGFloat {
+        let screenH = (popover?.contentViewController?.view.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
+        return max(700, min(880, screenH - 56))
+    }
     private var CW: CGFloat { W - outerPad * 2 }
     var rootHeight: CGFloat { root.frame.height }
 
     var isSpeaking: () -> Bool = { false }
     var getNotice: () -> String? = { nil }
+    var isAccessibilityNotice: () -> Bool = { false }
     var onClearNotice: () -> Void = {}
     var onStop: () -> Void = {}
     var onTestCurrent: () -> Void = {}
     var onTestProfile: (VoiceProfile) -> Void = { _ in }
     var onConfigChanged: () -> Void = {}
+    var onLanguageChanged: () -> Void = {}
+    var onHotkeyChanged: () -> Void = {}
+    var onSuspendHotkeys: () -> Void = {}
+    var onResumeHotkeys: () -> Void = {}
     var onSpeedChanged: (Double) -> Void = { _ in }
 
     override init() {
         super.init()
     }
 
+    private func cleanupDismissMonitors() {
+        if let m = outsideClickMonitor { NSEvent.removeMonitor(m); outsideClickMonitor = nil }
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o); resignObserver = nil }
+    }
+
     func toggle(from button: NSButton) {
         if let p = popover, p.isShown, !isClosing { p.performClose(nil); return }
         if let old = popover { old.animates = false; old.performClose(nil); popover = nil }
+        cleanupDismissMonitors()
+        anchorButton = button
         isClosing = false
         scrollView = nil
 
@@ -2765,6 +3469,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
         pop.contentSize = popSize
         sv.contentView.scroll(to: .zero)
         sv.reflectScrolledClipView(sv.contentView)
+
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            guard let self, let p = self.popover, p.isShown else { return }
+            let loc = NSEvent.mouseLocation
+            if let btnWin = self.anchorButton?.window, btnWin.frame.contains(loc) { return }
+            if let popWin = p.contentViewController?.view.window, popWin.frame.contains(loc) { return }
+            p.performClose(nil)
+        }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, let p = self.popover, p.isShown else { return }
+            p.performClose(nil)
+        }
     }
 
     func popoverWillClose(_ notification: Notification) {
@@ -2774,6 +3490,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         guard (notification.object as? NSPopover) === popover else { return }
+        cleanupDismissMonitors()
+        stopRecording(resumeHotkeys: true)
         popover = nil
         scrollView = nil
         isClosing = false
@@ -2859,33 +3577,173 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 .foregroundColor: tint,
                 .font: NSFont.systemFont(ofSize: 12),
             ])
+        } else if primary {
+            b.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: Theme.accent,
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            ])
         }
         if primary { b.keyEquivalent = "\r" }
         b.handler = handler
         parent.addSubview(b)
     }
 
-    private func go(_ r: Route) { route = r; reload() }
+    private func stopRecording(resumeHotkeys: Bool = true) {
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        if let mm = mouseMonitor { NSEvent.removeMonitor(mm); mouseMonitor = nil }
+        activeInputBox = nil
+        pendingSingleModCode = nil
+        sawMultiOrKeyInGesture = false
+        liveModPreview = ""
+        if recordTarget != nil {
+            recordTarget = nil
+            if resumeHotkeys { onResumeHotkeys() }
+        }
+    }
+
+    private func modifierSymbols(_ mods: UInt32) -> String {
+        var s = ""
+        if (mods & UInt32(controlKey)) != 0 { s += "⌃" }
+        if (mods & UInt32(optionKey)) != 0 { s += "⌥" }
+        if (mods & UInt32(shiftKey)) != 0 { s += "⇧" }
+        if (mods & UInt32(cmdKey)) != 0 { s += "⌘" }
+        return s
+    }
+
+    private func startRecording(_ target: RecordTarget) {
+        stopRecording(resumeHotkeys: false)
+        recordTarget = target
+        hotkeyHint = ""
+        hotkeyHintIsError = false
+        pendingSingleModCode = nil
+        sawMultiOrKeyInGesture = false
+        liveModPreview = ""
+        onSuspendHotkeys()
+
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] ev in
+            guard let self, self.recordTarget != nil else { return ev }
+            if let box = self.activeInputBox, ev.window === box.window {
+                let pt = box.convert(ev.locationInWindow, from: nil)
+                if box.bounds.contains(pt) { return ev }
+            }
+            self.stopRecording(resumeHotkeys: true)
+            self.reload()
+            return ev
+        }
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] ev in
+            guard let self, let activeTarget = self.recordTarget else { return ev }
+            if ev.type == .flagsChanged {
+                let mods = KeyCombo.carbonModifiers(from: ev.modifierFlags)
+                let code = Int(ev.keyCode)
+                let bitCount = mods.nonzeroBitCount
+                if bitCount == 1, !self.sawMultiOrKeyInGesture, ModifierFamily.fromKeyCode(code) != nil {
+                    self.pendingSingleModCode = code
+                } else if bitCount > 1 {
+                    self.pendingSingleModCode = nil
+                    self.sawMultiOrKeyInGesture = true
+                } else if bitCount == 0 {
+                    if let modCode = self.pendingSingleModCode, !self.sawMultiOrKeyInGesture,
+                       let fam = ModifierFamily.fromKeyCode(modCode) {
+                        if activeTarget == .main {
+                            cfg.hotkeyMode = .singleTap
+                            cfg.hotkeyMod = fam
+                            cfg.save()
+                            self.hotkeyHint = ""
+                            self.hotkeyHintIsError = false
+                            self.stopRecording(resumeHotkeys: false)
+                            self.onResumeHotkeys()
+                            self.onHotkeyChanged()
+                            self.reload()
+                            return nil
+                        }
+                    }
+                    self.pendingSingleModCode = nil
+                    self.sawMultiOrKeyInGesture = false
+                }
+                let sym = self.modifierSymbols(mods)
+                self.liveModPreview = sym.isEmpty ? "" : "\(sym) …"
+                let fallback = activeTarget == .main
+                    ? L("Listening… press key or combo (Esc to cancel)", "正在监听…请按单键或组合键（Esc 取消）")
+                    : L("Press keys…", "请按下按键…")
+                self.activeInputBox?.updateLivePreview(self.liveModPreview, fallback: fallback)
+                return nil
+            }
+
+            // keyDown
+            self.pendingSingleModCode = nil
+            self.sawMultiOrKeyInGesture = true
+            let code = Int(ev.keyCode)
+            let mods = KeyCombo.carbonModifiers(from: ev.modifierFlags)
+            if code == 53 && mods == 0 {
+                self.stopRecording(resumeHotkeys: true)
+                self.reload()
+                return nil
+            }
+            let combo = KeyCombo(keyCode: code, carbonModifiers: mods)
+            let other: KeyCombo? = (activeTarget == .main)
+                ? cfg.clipboardCombo
+                : (cfg.hotkeyMode == .combo ? cfg.hotkeyCombo : nil)
+            let res = HotkeyValidator.validate(combo, otherCombo: other,
+                                               suspendOwnedHotkeys: { self.onSuspendHotkeys() },
+                                               resumeOwnedHotkeys: {})
+            switch res {
+            case .success:
+                if activeTarget == .main {
+                    cfg.hotkeyMode = .combo
+                    cfg.hotkeyCombo = combo
+                    cfg.hasCustomCombo = true
+                } else {
+                    cfg.clipboardCombo = combo
+                }
+                cfg.save()
+                self.hotkeyHint = ""
+                self.hotkeyHintIsError = false
+                self.stopRecording(resumeHotkeys: false)
+                self.onResumeHotkeys()
+                self.onHotkeyChanged()
+                self.reload()
+            case .failure(let err):
+                self.hotkeyHint = err.message
+                self.hotkeyHintIsError = true
+                NSSound.beep()
+                self.stopRecording(resumeHotkeys: true)
+                self.reload()
+            }
+            return nil
+        }
+        reload()
+    }
+
+    private func go(_ r: Route) {
+        if route == .hotkey && r != .hotkey {
+            stopRecording(resumeHotkeys: true)
+            hotkeyHint = ""
+            hotkeyHintIsError = false
+        }
+        route = r
+        reload()
+    }
     private func openNewProfile(provider: ProviderKind = .openai) { draft = ProfileDraft(provider: provider); go(.profileEditor) }
     private func openEditProfile(_ p: VoiceProfile) { draft = ProfileDraft.from(p); go(.profileEditor) }
     private func exitEditorToHome() { draft = nil; lastDismissedRoute = .home; lastDismissedAt = nil; onClearNotice(); go(.home) }
 
     private func header(_ title: String, right: (String, () -> Void)? = nil) -> CGFloat {
-        let back = ClosureButton(frame: NSRect(x: outerPad, y: 10, width: 56, height: 24))
-        back.title = "‹ 返回"
+        let back = ClosureButton(frame: NSRect(x: outerPad, y: 10, width: 64, height: 24))
+        back.title = L("‹ Back", "‹ 返回")
         back.isBordered = false
         back.alignment = .left
         back.font = .systemFont(ofSize: 13)
-        back.contentTintColor = .controlAccentColor
+        back.contentTintColor = Theme.accent
         back.handler = { [weak self] in self?.go(.home) }
         root.addSubview(back)
-        text(title, size: 14, weight: .semibold, align: .center, x: 86, y: 0, w: W - 172, rowH: 44, in: root)
+        text(title, size: 14, weight: .semibold, align: .center, x: 82, y: 0, w: W - 164, rowH: 44, in: root)
         if let (t, h) = right {
             let r = ClosureButton(frame: NSRect(x: W - outerPad - 68, y: 10, width: 68, height: 24))
             r.title = t
             r.isBordered = false
             r.font = .systemFont(ofSize: 12)
-            r.contentTintColor = .controlAccentColor
+            r.contentTintColor = Theme.accent
             r.alignment = .right
             r.handler = h
             root.addSubview(r)
@@ -2929,7 +3787,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         var y: CGFloat = 12
         text("VoxTap", size: 15, weight: .semibold, x: outerPad, y: y, w: 150, rowH: 26, in: root)
         let speaking = isSpeaking()
-        pill(speaking ? "停止" : "试听", x: W - outerPad - 58, y: y + 1, w: 58, in: root) { [weak self] in
+        pill(L(speaking ? "Stop" : "Test", speaking ? "停止" : "试听"), x: W - outerPad - 58, y: y + 1, w: 58, in: root) { [weak self] in
             guard let self else { return }
             if self.isSpeaking() { self.onStop() } else { self.onTestCurrent() }
         }
@@ -2937,14 +3795,14 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
         if let n = getNotice() {
             let c = card(y: y, h: 40)
-            let hasAuth = n.contains("辅助功能")
+            let hasAuth = isAccessibilityNotice()
             let tw = hasAuth ? (CW - innerPad - 62 - 8 - innerPad) : (CW - innerPad * 2)
             text("⚠️ " + n, size: 11, color: .labelColor, x: innerPad, y: 0, w: tw, rowH: 40, in: c)
-            if hasAuth { pill("去授权", x: CW - innerPad - 62, y: 8, w: 62, in: c) { openAccessibilitySettings() } }
+            if hasAuth { pill(L("Grant", "去授权"), x: CW - innerPad - 62, y: 8, w: 62, in: c) { openAccessibilitySettings() } }
             y += 50
         }
 
-        sectionLabel("语音引擎", y: y); y += 18
+        sectionLabel(L("Voice Engines", "语音引擎"), y: y); y += 18
         let ec = card(y: y, h: CGFloat(1 + cfg.profiles.count + 1) * 36 + 8)
 
         // Row 0: built-in macOS offline fallback
@@ -2957,10 +3815,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         ec.addSubview(sysRow)
         let sysImg = NSImageView(frame: NSRect(x: innerPad, y: 10, width: 16, height: 16))
         sysImg.image = symbol(sysSelected ? "largecircle.fill.circle" : "circle", size: 15, weight: .regular)
-        sysImg.contentTintColor = sysSelected ? .controlAccentColor : .secondaryLabelColor
+        sysImg.contentTintColor = sysSelected ? Theme.accent : .secondaryLabelColor
         sysRow.addSubview(sysImg)
         let textX = innerPad + 16 + 10
-        text("macOS 系统语音（免费离线）", color: .labelColor, x: textX, y: 0, w: CW - innerPad - textX, rowH: 36, in: sysRow)
+        text(L("macOS System Voice (Offline)", "macOS 系统语音（免费离线）"), color: .labelColor, x: textX, y: 0, w: CW - innerPad - textX, rowH: 36, in: sysRow)
 
         // Rows 1...N: user-added voice profiles (clean: only radio + name + ⚙️)
         let activeId = cfg.activeProfile?.id
@@ -2976,26 +3834,26 @@ final class PanelController: NSObject, NSPopoverDelegate {
             ec.addSubview(row)
             let img = NSImageView(frame: NSRect(x: innerPad, y: 10, width: 16, height: 16))
             img.image = symbol(selected ? "largecircle.fill.circle" : "circle", size: 15, weight: .regular)
-            img.contentTintColor = selected ? .controlAccentColor : (ready ? .secondaryLabelColor : .tertiaryLabelColor)
+            img.contentTintColor = selected ? Theme.accent : (ready ? .secondaryLabelColor : .tertiaryLabelColor)
             row.addSubview(img)
             let rightEdge = CW - innerPad - 24 - 8
             text(p.name, color: ready ? .labelColor : .tertiaryLabelColor, x: textX, y: 0, w: rightEdge - textX, rowH: 36, in: row)
-            let gear = circleButton("gearshape.fill", tint: .secondaryLabelColor, bg: NSColor.labelColor.withAlphaComponent(0.08), tip: "设置或删除「\(p.name)」") { [weak self] in
+            let gear = circleButton("gearshape.fill", tint: .secondaryLabelColor, bg: NSColor.labelColor.withAlphaComponent(0.08), tip: Lfmt("Edit or delete \"{0}\"", "设置或删除「{0}」", [p.name])) { [weak self] in
                 self?.openEditProfile(p)
             }
             gear.frame.origin = NSPoint(x: CW - innerPad - 24, y: 6)
             row.addSubview(gear)
         }
 
-        // Bottom row: add a new voice profile (Cloud / SiliconFlow / Volcengine 2.0 / Gemini / Local / CLI)
+        // Bottom row: add a new voice profile (Cloud / Grok / Volcengine / MiniMax / Gemini / Local / CLI)
         let addRow = HoverRow(frame: NSRect(x: 0, y: 4 + CGFloat(1 + cfg.profiles.count) * 36, width: CW, height: 36))
         addRow.onClick = { [weak self] in self?.openNewProfile() }
         ec.addSubview(addRow)
         let addImg = NSImageView(frame: NSRect(x: innerPad, y: 10, width: 16, height: 16))
         addImg.image = symbol("plus.circle.fill", size: 15, weight: .regular)
-        addImg.contentTintColor = .controlAccentColor
+        addImg.contentTintColor = Theme.accent
         addRow.addSubview(addImg)
-        text("添加语音引擎", color: .labelColor, x: textX, y: 0, w: CW - innerPad - 12 - 8 - textX, rowH: 36, in: addRow)
+        text(L("Add Voice Engine", "添加语音引擎"), color: .labelColor, x: textX, y: 0, w: CW - innerPad - 12 - 8 - textX, rowH: 36, in: addRow)
         let addChev = NSImageView(frame: NSRect(x: CW - innerPad - 12, y: 12, width: 12, height: 12))
         addChev.image = symbol("chevron.right", size: 11)
         addChev.contentTintColor = .tertiaryLabelColor
@@ -3003,35 +3861,49 @@ final class PanelController: NSObject, NSPopoverDelegate {
         y += ec.frame.height + 10
 
         let hc = card(y: y, h: 44)
-        text("触发键", weight: .medium, x: innerPad, y: 0, w: 50, rowH: 44, in: hc)
-        text(cfg.hotkeyDisplayName, size: 12, color: .secondaryLabelColor, align: .right, x: 70, y: 0, w: CW - innerPad - 24 - 8 - 70, rowH: 44, in: hc)
-        let hg = circleButton("gearshape.fill", tint: .secondaryLabelColor, bg: NSColor.labelColor.withAlphaComponent(0.08), tip: "设置触发键") { [weak self] in self?.go(.hotkey) }
+        text(L("Trigger Key", "触发键"), weight: .medium, x: innerPad, y: 0, w: 94, rowH: 44, in: hc)
+        text(cfg.hotkeyDisplayName, size: 12, color: .secondaryLabelColor, align: .right, x: 110, y: 0, w: CW - innerPad - 24 - 8 - 110, rowH: 44, in: hc)
+        let hg = circleButton("gearshape.fill", tint: .secondaryLabelColor, bg: NSColor.labelColor.withAlphaComponent(0.08), tip: L("Configure trigger key", "设置触发键")) { [weak self] in self?.go(.hotkey) }
         hg.frame.origin = NSPoint(x: CW - innerPad - 24, y: 10)
         hc.addSubview(hg)
-        y += 54
+        y += 48
+        text(Lfmt("Select text, then press {0} to read aloud.", "用法：选中文字后按 {0} 朗读（再按停止）", [cfg.hotkeyDisplayName]),
+             size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 16, in: root)
+        y += 22
 
-        let sc = card(y: y, h: 68)
-        text("朗读语速", weight: .medium, x: innerPad, y: 10, w: 100, rowH: 18, in: sc)
-        let badge = text(SpeedScale.format(cfg.speed), size: 12, weight: .semibold, color: .controlAccentColor, align: .right, x: CW - innerPad - 70, y: 10, w: 70, rowH: 18, in: sc)
+        let sc = card(y: y, h: 72)
+        text(L("Reading Speed", "朗读语速"), weight: .medium, x: innerPad, y: 10, w: 140, rowH: 18, in: sc)
+        func speedBadgeStyle(_ v: Double) -> (String, NSColor) {
+            let s = SpeedScale.snap(v)
+            return (SpeedScale.format(s), s >= 2.0 ? Theme.overdrive : Theme.accent)
+        }
+        let initBadge = speedBadgeStyle(cfg.speed)
+        let badge = text(initBadge.0, size: 12, weight: .semibold, color: initBadge.1, align: .right, x: CW - innerPad - 104, y: 10, w: 104, rowH: 18, in: sc)
         badge.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        let slider = GlassSlider(frame: NSRect(x: innerPad, y: 34, width: CW - innerPad * 2, height: 26))
+        let slider = GlassSlider(frame: NSRect(x: innerPad, y: 34, width: CW - innerPad * 2, height: 30))
         slider.value = SpeedScale.snap(cfg.speed)
-        slider.onChange = { [weak self] v in cfg.speed = v; badge.stringValue = SpeedScale.format(v); self?.onSpeedChanged(v) }
+        slider.onChange = { [weak self] v in
+            cfg.speed = v
+            let st = speedBadgeStyle(v)
+            badge.stringValue = st.0
+            badge.textColor = st.1
+            self?.onSpeedChanged(v)
+        }
         slider.onCommit = { cfg.save() }
         sc.addSubview(slider)
-        y += 78
+        y += 82
 
         let fc = card(y: y, h: 80)
         let more = HoverRow(frame: NSRect(x: 0, y: 4, width: CW, height: 36))
         more.onClick = { [weak self] in self?.go(.more) }
-        text("更多设置", x: innerPad, y: 0, w: CW - innerPad - 28, rowH: 36, in: more)
+        text(L("More Settings", "更多设置"), x: innerPad, y: 0, w: CW - innerPad - 28, rowH: 36, in: more)
         let chev = NSImageView(frame: NSRect(x: CW - innerPad - 12, y: 12, width: 12, height: 12))
         chev.image = symbol("chevron.right", size: 11); chev.contentTintColor = .tertiaryLabelColor
         more.addSubview(chev)
         fc.addSubview(more)
         let quit = HoverRow(frame: NSRect(x: 0, y: 40, width: CW, height: 36))
         quit.onClick = { NSApp.terminate(nil) }
-        text("退出 VoxTap", x: innerPad, y: 0, w: CW - innerPad * 2 - 48, rowH: 36, in: quit)
+        text(L("Quit VoxTap", "退出 VoxTap"), x: innerPad, y: 0, w: CW - innerPad * 2 - 48, rowH: 36, in: quit)
         text("⌘Q", size: 12, color: .tertiaryLabelColor, align: .right, x: CW - innerPad - 40, y: 0, w: 40, rowH: 36, in: quit)
         fc.addSubview(quit)
         y += fc.frame.height + outerPad
@@ -3043,9 +3915,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
     @discardableResult
     private func editField(_ label: String, value: String, placeholder: String = "", secure: Bool = false,
                            y: CGFloat, in c: NSView, onEdit: @escaping (String) -> Void) -> NSTextField {
-        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 58, rowH: 24, in: c)
+        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 62, rowH: 24, in: c)
         let f: NSTextField = secure ? NSSecureTextField(frame: .zero) : NSTextField(frame: .zero)
-        f.frame = NSRect(x: innerPad + 62, y: y, width: CW - innerPad * 2 - 62, height: 24)
+        f.frame = NSRect(x: innerPad + 66, y: y, width: CW - innerPad * 2 - 66, height: 24)
         f.stringValue = value
         f.placeholderString = placeholder
         f.font = .systemFont(ofSize: 12)
@@ -3065,9 +3937,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
                                    y: CGFloat, in c: NSView,
                                    onEdit: @escaping (String) -> Void,
                                    buildMenu: @escaping () -> NSMenu) -> NSTextField {
-        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 58, rowH: 24, in: c)
-        let fieldW = CW - innerPad * 2 - 62 - 28
-        let f = NSTextField(frame: NSRect(x: innerPad + 62, y: y, width: fieldW, height: 24))
+        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 62, rowH: 24, in: c)
+        let fieldW = CW - innerPad * 2 - 66 - 28
+        let f = NSTextField(frame: NSRect(x: innerPad + 66, y: y, width: fieldW, height: 24))
         f.stringValue = value
         f.placeholderString = placeholder
         f.font = .systemFont(ofSize: 12)
@@ -3085,7 +3957,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         menuBtn.controlSize = .small
         menuBtn.imagePosition = .imageOnly
         menuBtn.image = symbol("chevron.up.chevron.down", size: 10, weight: .semibold)
-        menuBtn.toolTip = "点开选择\(label)"
+        menuBtn.toolTip = Lfmt("Choose {0}", "点开选择{0}", [label])
         menuBtn.handler = { [weak menuBtn] in
             guard let btn = menuBtn else { return }
             let m = buildMenu()
@@ -3096,8 +3968,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private func menuSelectorRow(_ label: String, title: String, y: CGFloat, in c: NSView, buildMenu: @escaping () -> NSMenu) {
-        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 58, rowH: 24, in: c)
-        let btn = ClosureButton(frame: NSRect(x: innerPad + 62, y: y, width: CW - innerPad * 2 - 62, height: 24))
+        text(label, size: 12, color: .secondaryLabelColor, x: innerPad, y: y, w: 62, rowH: 24, in: c)
+        let btn = ClosureButton(frame: NSRect(x: innerPad + 66, y: y, width: CW - innerPad * 2 - 66, height: 24))
         btn.title = title + " ▾"
         btn.bezelStyle = .rounded
         btn.controlSize = .small
@@ -3116,12 +3988,14 @@ final class PanelController: NSObject, NSPopoverDelegate {
         guard let cur = draft else { return }
         let u = cur.openaiURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else {
-            draft?.probeStatus = "请先填写接口地址再探测"
+            draft?.probeSucceeded = false
+            draft?.probeStatus = L("Enter an endpoint URL before probing", "请先填写接口地址再探测")
             reload()
             return
         }
         draft?.isProbing = true
-        draft?.probeStatus = "正在从当前接口探测可用模型与音色…"
+        draft?.probeSucceeded = false
+        draft?.probeStatus = L("Probing available models and voices…", "正在从当前接口探测可用模型与音色…")
         reload()
         VoiceAutoProbe.probe(speechURL: u, apiKey: cur.openaiKey) { [weak self] res in
             guard let self, self.draft != nil else { return }
@@ -3135,9 +4009,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 self.draft?.openaiVoice = res.voices[0].id
             }
             if res.voices.isEmpty && res.models.isEmpty {
-                self.draft?.probeStatus = "该平台未开放列表查询接口，请参照平台文档在上方直接粘贴模型与音色 ID"
+                self.draft?.probeSucceeded = false
+                self.draft?.probeStatus = L(
+                    "This endpoint does not expose a list API. Paste model & voice IDs above.",
+                    "该平台未开放列表查询接口，请参照平台文档在上方直接粘贴模型与音色 ID"
+                )
             } else {
-                self.draft?.probeStatus = "已探测到 \(res.voices.count) 款音色、\(res.models.count) 个模型，点右侧 ▾ 即可选择"
+                self.draft?.probeSucceeded = true
+                self.draft?.probeStatus = Lfmt(
+                    "Found {0} voices and {1} models — click ▾ to pick",
+                    "已探测到 {0} 款音色、{1} 个模型，点右侧 ▾ 即可选择",
+                    ["\(res.voices.count)", "\(res.models.count)"]
+                )
             }
             self.reload()
         }
@@ -3163,33 +4046,33 @@ final class PanelController: NSObject, NSPopoverDelegate {
         let editingOrig = d.editingId.flatMap { id in cfg.profiles.first { $0.id == id } }
         let defaultName = editingOrig?.name ?? cfg.nextDefaultName(for: d.provider, volcVersion: d.volcVersion)
 
-        // Header: ‹ 返回 | centered editable name | dynamic portal link
-        let back = ClosureButton(frame: NSRect(x: outerPad, y: 10, width: 52, height: 24))
-        back.title = "‹ 返回"
+        // Header: ‹ Back | centered editable name | dynamic portal link
+        let back = ClosureButton(frame: NSRect(x: outerPad, y: 10, width: 56, height: 24))
+        back.title = L("‹ Back", "‹ 返回")
         back.isBordered = false
         back.alignment = .left
         back.font = .systemFont(ofSize: 13)
-        back.contentTintColor = .controlAccentColor
+        back.contentTintColor = Theme.accent
         back.handler = { [weak self] in self?.exitEditorToHome() }
         root.addSubview(back)
 
-        let nameField = NSTextField(frame: NSRect(x: 78, y: 10, width: 180, height: 24))
+        let nameField = NSTextField(frame: NSRect(x: 74, y: 10, width: 174, height: 24))
         nameField.alignment = .center
         nameField.font = .systemFont(ofSize: 13, weight: .semibold)
         nameField.bezelStyle = .roundedBezel
         nameField.stringValue = d.name
-        nameField.placeholderString = d.editingId == nil ? "\(defaultName)（可命名）" : defaultName
+        nameField.placeholderString = d.editingId == nil ? Lfmt("{0} (optional)", "{0}（可命名）", [defaultName]) : defaultName
         let nameDel = FieldEditDelegate { [weak self] v in self?.draft?.name = v }
         nameField.delegate = nameDel
         fieldDelegates.append(nameDel)
         root.addSubview(nameField)
 
         if d.provider.portalURL(currentURL: d.openaiURL, minimaxRegion: d.minimaxRegion) != nil {
-            let link = ClosureButton(frame: NSRect(x: 260, y: 10, width: 62, height: 24))
-            link.title = "获取 Key↗"
+            let link = ClosureButton(frame: NSRect(x: 250, y: 10, width: 72, height: 24))
+            link.title = L("Get Key↗", "获取 Key↗")
             link.isBordered = false
             link.font = .systemFont(ofSize: 12)
-            link.contentTintColor = .controlAccentColor
+            link.contentTintColor = Theme.accent
             link.alignment = .right
             link.handler = { [weak self] in
                 guard let cur = self?.draft else { return }
@@ -3210,9 +4093,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         let c = card(y: y, h: CGFloat(rowCount) * 32 + 8)
 
-        // Row 0: Type dropdown (4 unified categories)
-        text("类型", size: 12, color: .secondaryLabelColor, x: innerPad, y: 8, w: 58, rowH: 24, in: c)
-        let popup = ClosurePopUpButton(frame: NSRect(x: innerPad + 62, y: 8, width: CW - innerPad * 2 - 62, height: 24), pullsDown: false)
+        // Row 0: Type dropdown
+        text(L("Type", "类型"), size: 12, color: .secondaryLabelColor, x: innerPad, y: 8, w: 62, rowH: 24, in: c)
+        let popup = ClosurePopUpButton(frame: NSRect(x: innerPad + 66, y: 8, width: CW - innerPad * 2 - 66, height: 24), pullsDown: false)
         popup.font = .systemFont(ofSize: 12)
         popup.controlSize = .small
         for pk in ProviderKind.allCases { popup.addItem(withTitle: pk.menuTitle) }
@@ -3228,14 +4111,15 @@ final class PanelController: NSObject, NSPopoverDelegate {
         switch d.provider {
         case .openai:
             let compat = VoiceCatalog.openAICompatibleCatalog(for: d.openaiURL)
-            editField("接口地址", value: d.openaiURL, placeholder: "https://api.openai.com/v1/audio/speech", y: 40, in: c) { [weak self] v in
+            editField(L("URL", "接口地址"), value: d.openaiURL, placeholder: "https://api.openai.com/v1/audio/speech", y: 40, in: c) { [weak self] v in
                 self?.draft?.openaiURL = v
                 self?.draft?.probeStatus = ""
+                self?.draft?.probeSucceeded = false
             }
-            editField("API Key", value: d.openaiKey, placeholder: "本机 127.0.0.1 可留空", secure: true, y: 72, in: c) { [weak self] v in
+            editField("API Key", value: d.openaiKey, placeholder: L("Optional for localhost", "本机 127.0.0.1 可留空"), secure: true, y: 72, in: c) { [weak self] v in
                 self?.draft?.openaiKey = v
             }
-            editFieldWithMenu("模型", value: d.openaiModel, placeholder: "点右侧 ▾ 选择或手填模型 ID", y: 104, in: c, onEdit: { [weak self] v in
+            editFieldWithMenu(L("Model", "模型"), value: d.openaiModel, placeholder: L("Pick via ▾ or type model ID", "点右侧 ▾ 选择或手填模型 ID"), y: 104, in: c, onEdit: { [weak self] v in
                 self?.draft?.openaiModel = v
             }, buildMenu: { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
@@ -3246,7 +4130,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                     self?.reload()
                 }
             })
-            editFieldWithMenu("音色", value: d.openaiVoice, placeholder: "点右侧 ▾ 选男女声或手填 ID", y: 136, in: c, onEdit: { [weak self] v in
+            editFieldWithMenu(L("Voice", "音色"), value: d.openaiVoice, placeholder: L("Pick via ▾ or type voice ID", "点右侧 ▾ 选男女声或手填 ID"), y: 136, in: c, onEdit: { [weak self] v in
                 self?.draft?.openaiVoice = v
             }, buildMenu: { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
@@ -3259,52 +4143,55 @@ final class PanelController: NSObject, NSPopoverDelegate {
             })
             _ = compat
             y += c.frame.height + 10
-            pill("OpenAI", x: outerPad, y: y, w: 62, in: root) { [weak self] in
+            pill("OpenAI", x: outerPad, y: y, w: 58, in: root) { [weak self] in
                 self?.draft?.openaiURL = "https://api.openai.com/v1/audio/speech"
                 self?.draft?.openaiModel = "gpt-4o-mini-tts"
                 self?.draft?.openaiVoice = "coral"
-                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""
+                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""; self?.draft?.probeSucceeded = false
                 self?.reload()
             }
-            pill("硅基流动", x: outerPad + 66, y: y, w: 72, in: root) { [weak self] in
+            pill(L("SiliconFlow", "硅基流动"), x: outerPad + 62, y: y, w: 80, in: root) { [weak self] in
                 self?.draft?.openaiURL = "https://api.siliconflow.cn/v1/audio/speech"
                 self?.draft?.openaiModel = "FunAudioLLM/CosyVoice2-0.5B"
                 self?.draft?.openaiVoice = "FunAudioLLM/CosyVoice2-0.5B:anna"
-                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""
+                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""; self?.draft?.probeSucceeded = false
                 self?.reload()
             }
-            pill("本机 127.0.0.1", x: outerPad + 142, y: y, w: 92, in: root) { [weak self] in
+            pill(L("Localhost", "本机 127.0.0.1"), x: outerPad + 146, y: y, w: 88, in: root) { [weak self] in
                 self?.draft?.openaiURL = "http://127.0.0.1:8880/v1/audio/speech"
                 self?.draft?.openaiModel = "kokoro"
                 self?.draft?.openaiVoice = "zf_xiaobei"
                 self?.draft?.openaiKey = ""
-                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""
+                self?.draft?.discoveredModels = []; self?.draft?.discoveredVoices = []; self?.draft?.probeStatus = ""; self?.draft?.probeSucceeded = false
                 self?.reload()
             }
-            pill(d.isProbing ? "探测中…" : "↻ 探测", x: outerPad + 238, y: y, w: 70, in: root) { [weak self] in
+            pill(L(d.isProbing ? "Probing…" : "↻ Probe", d.isProbing ? "探测中…" : "↻ 探测"), x: outerPad + 238, y: y, w: 70, in: root) { [weak self] in
                 guard self?.draft?.isProbing != true else { return }
                 self?.runOpenAIAutoProbe()
             }
             y += 32
             let desc = d.probeStatus.isEmpty
-                ? "内置 OpenAI / 硅基流动 / Kokoro 全套男女声；接其他第三方平台可点「↻ 探测」自动拉取，或直接粘贴音色 ID。"
+                ? L(
+                    "Built-in OpenAI / SiliconFlow / Kokoro voices. Click \"↻ Probe\" to auto-discover endpoints, or paste any ID.",
+                    "内置 OpenAI / 硅基流动 / Kokoro 全套男女声；接其他第三方平台可点「↻ 探测」自动拉取，或直接粘贴音色 ID。"
+                )
                 : d.probeStatus
-            text(desc, size: 11, color: d.probeStatus.hasPrefix("已探测到") ? .systemGreen : .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
-            y += 34
+            text(desc, size: 11, color: d.probeSucceeded ? .systemGreen : .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 36, in: root, wrap: true)
+            y += 38
 
         case .xai:
             editField("API Key", value: d.xaiKey, placeholder: "xai-…", secure: true, y: 40, in: c) { [weak self] v in self?.draft?.xaiKey = v }
-            editFieldWithMenu("语言", value: d.xaiLanguage, placeholder: "auto（自动检测）", y: 72, in: c, onEdit: { [weak self] v in
+            editFieldWithMenu(L("Language", "语言"), value: d.xaiLanguage, placeholder: L("auto (detect)", "auto（自动检测）"), y: 72, in: c, onEdit: { [weak self] v in
                 self?.draft?.xaiLanguage = v
             }, buildMenu: { [weak self] in
                 let cur = self?.draft?.xaiLanguage ?? "auto"
                 return VoiceCatalog.buildModelMenu(presets: [
-                    ("auto", "auto（自动识别中英多语 · 推荐）"),
-                    ("zh", "zh（中文）"),
-                    ("en", "en（English）"),
-                    ("ja", "ja（日本語）"),
-                    ("ko", "ko（한국어）"),
-                ], currentModel: cur) { [weak self] picked in
+                    ("auto", L("auto (Auto-detect · Recommended)", "auto（自动识别中英多语 · 推荐）")),
+                    ("zh", L("zh (Chinese)", "zh（中文）")),
+                    ("en", "en (English)"),
+                    ("ja", "ja (日本語)"),
+                    ("ko", "ko (한국어)"),
+                ], currentModel: cur, sectionTitle: L("Speech Language", "识别语言")) { [weak self] picked in
                     self?.onClearNotice()
                     self?.draft?.xaiLanguage = picked
                     self?.reload()
@@ -3312,17 +4199,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
             })
             let matchedXai = VoiceCatalog.findGrokVoice(id: d.xaiVoice)
             let xaiBtnTitle: String = {
-                if d.xaiManualVoice { return "✎ 手动输入自定义音色 ID" }
+                if d.xaiManualVoice { return L("✎ Custom Voice ID", "✎ 手动输入自定义音色 ID") }
                 if let m = matchedXai { return m.displayLabel }
-                return d.xaiVoice.isEmpty ? "点击选择音色" : d.xaiVoice
+                return d.xaiVoice.isEmpty ? L("Choose Voice", "点击选择音色") : d.xaiVoice
             }()
-            menuSelectorRow("音色", title: xaiBtnTitle, y: 104, in: c) { [weak self] in
+            menuSelectorRow(L("Voice", "音色"), title: xaiBtnTitle, y: 104, in: c) { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
                 return VoiceCatalog.buildVoiceMenu(
                     featuredIds: ["eve", "ara", "rex", "sal", "leo"],
                     allVoices: VoiceCatalog.grokVoices,
                     currentId: cur.xaiVoice,
-                    manualItemTitle: "✎ 手动输入自定义 / 复刻音色 ID…",
+                    manualItemTitle: L("✎ Enter Custom / Cloned Voice ID…", "✎ 手动输入自定义 / 复刻音色 ID…"),
                     isManualActive: cur.xaiManualVoice,
                     onSelect: { [weak self] opt in
                         self?.onClearNotice()
@@ -3338,21 +4225,24 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 )
             }
             if d.xaiManualVoice {
-                editField("音色 ID", value: d.xaiVoice, placeholder: "输入 xAI 自定义音色 ID", y: 136, in: c) { [weak self] v in
+                editField(L("Voice ID", "音色 ID"), value: d.xaiVoice, placeholder: L("Enter xAI custom voice ID", "输入 xAI 自定义音色 ID"), y: 136, in: c) { [weak self] v in
                     self?.draft?.xaiVoice = v
                 }
             }
             y += c.frame.height + 10
-            text("走 xAI 官方 /v1/tts 流式接口（24kHz PCM），内置 Eve / Ara / Rex / Sal / Leo 并支持自定义音色。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
+            text(L(
+                "Uses official xAI /v1/tts streaming (24kHz PCM). Built-in Eve / Ara / Rex / Sal / Leo plus custom voices.",
+                "走 xAI 官方 /v1/tts 流式接口（24kHz PCM），内置 Eve / Ara / Rex / Sal / Leo 并支持自定义音色。"
+            ), size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
             y += 32
 
         case .volcengine:
-            text("版本", size: 12, color: .secondaryLabelColor, x: innerPad, y: 40, w: 58, rowH: 24, in: c)
-            let segW = CW - innerPad * 2 - 62
-            let seg = ClosureSegmentedControl(frame: NSRect(x: innerPad + 62, y: 40, width: segW, height: 24))
+            text(L("Version", "版本"), size: 12, color: .secondaryLabelColor, x: innerPad, y: 40, w: 62, rowH: 24, in: c)
+            let segW = CW - innerPad * 2 - 66
+            let seg = ClosureSegmentedControl(frame: NSRect(x: innerPad + 66, y: 40, width: segW, height: 24))
             seg.segmentCount = 2
-            seg.setLabel("豆包语音 3.0", forSegment: 0)
-            seg.setLabel("豆包语音 2.0", forSegment: 1)
+            seg.setLabel(VolcVersion.v3.shortTitle, forSegment: 0)
+            seg.setLabel(VolcVersion.v2.shortTitle, forSegment: 1)
             seg.setWidth((segW - 4) / 2, forSegment: 0)
             seg.setWidth((segW - 4) / 2, forSegment: 1)
             seg.controlSize = .small
@@ -3372,17 +4262,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
             }
             c.addSubview(seg)
 
-            editField("API Key", value: d.volcKey, placeholder: "粘贴「API Key 管理」中的密钥", secure: true, y: 72, in: c) { [weak self] v in
+            editField("API Key", value: d.volcKey, placeholder: L("Paste Volcengine API key", "粘贴「API Key 管理」中的密钥"), secure: true, y: 72, in: c) { [weak self] v in
                 self?.draft?.volcAppId = ""; self?.draft?.volcKey = v
             }
 
             let matchedVolc = VoiceCatalog.findVolcVoice(id: d.volcVoice, version: d.volcVersion)
             let volcBtnTitle: String = {
-                if d.volcManualVoice { return "✎ 手动输入自定义 / 复刻音色 ID" }
+                if d.volcManualVoice { return L("✎ Custom / Cloned Voice ID", "✎ 手动输入自定义 / 复刻音色 ID") }
                 if let m = matchedVolc { return m.displayLabel }
-                return d.volcVoice.isEmpty ? "点击选择音色" : d.volcVoice
+                return d.volcVoice.isEmpty ? L("Choose Voice", "点击选择音色") : d.volcVoice
             }()
-            menuSelectorRow("音色", title: volcBtnTitle, y: 104, in: c) { [weak self] in
+            menuSelectorRow(L("Voice", "音色"), title: volcBtnTitle, y: 104, in: c) { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
                 let all = VoiceCatalog.options(forVolc: cur.volcVersion)
                 let feat = VoiceCatalog.featuredIds(forVolc: cur.volcVersion)
@@ -3390,7 +4280,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                     featuredIds: feat,
                     allVoices: all,
                     currentId: cur.volcVoice,
-                    manualItemTitle: "✎ 手动输入自定义 / 复刻音色 ID…",
+                    manualItemTitle: L("✎ Enter Custom / Cloned Voice ID…", "✎ 手动输入自定义 / 复刻音色 ID…"),
                     isManualActive: cur.volcManualVoice,
                     onSelect: { [weak self] opt in
                         self?.onClearNotice()
@@ -3406,25 +4296,33 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 )
             }
             if d.volcManualVoice {
-                editField("音色 ID", value: d.volcVoice, placeholder: "输入声音复刻 S_xxx 或新音色 ID", y: 136, in: c) { [weak self] v in
+                editField(L("Voice ID", "音色 ID"), value: d.volcVoice, placeholder: L("Enter cloned S_xxx or voice ID", "输入声音复刻 S_xxx 或新音色 ID"), y: 136, in: c) { [weak self] v in
                     self?.draft?.volcVoice = v
                 }
             }
             y += c.frame.height + 10
             let vCount = VoiceCatalog.options(forVolc: d.volcVersion).count
             let vTip = (d.volcVersion == .v3)
-                ? "当前为豆包 3.0 专属入口（内置全部 \(vCount) 款官方男女声与方言音色，支持上下文情感连贯）。"
-                : "当前为豆包 2.0 专属入口（内置甜美桃子 2.0、温柔女神 2.0 等全部 \(vCount) 款官方男女声音色）。"
+                ? Lfmt(
+                    "Doubao 3.0 endpoint with all {0} official voices and context-aware prosody.",
+                    "当前为豆包 3.0 专属入口（内置全部 {0} 款官方男女声与方言音色，支持上下文情感连贯）。",
+                    ["\(vCount)"]
+                )
+                : Lfmt(
+                    "Doubao 2.0 endpoint with all {0} official male, female, and multilingual voices.",
+                    "当前为豆包 2.0 专属入口（内置甜美桃子 2.0、温柔女神 2.0 等全部 {0} 款官方男女声音色）。",
+                    ["\(vCount)"]
+                )
             text(vTip, size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
             y += 34
 
         case .minimax:
-            text("站点", size: 12, color: .secondaryLabelColor, x: innerPad, y: 40, w: 58, rowH: 24, in: c)
-            let mmSegW = CW - innerPad * 2 - 62
-            let mmSeg = ClosureSegmentedControl(frame: NSRect(x: innerPad + 62, y: 40, width: mmSegW, height: 24))
+            text(L("Region", "站点"), size: 12, color: .secondaryLabelColor, x: innerPad, y: 40, w: 62, rowH: 24, in: c)
+            let mmSegW = CW - innerPad * 2 - 66
+            let mmSeg = ClosureSegmentedControl(frame: NSRect(x: innerPad + 66, y: 40, width: mmSegW, height: 24))
             mmSeg.segmentCount = 2
-            mmSeg.setLabel("国内站 minimaxi", forSegment: 0)
-            mmSeg.setLabel("国际站 minimax.io", forSegment: 1)
+            mmSeg.setLabel(MiniMaxRegion.cn.shortTitle, forSegment: 0)
+            mmSeg.setLabel(MiniMaxRegion.global.shortTitle, forSegment: 1)
             mmSeg.setWidth((mmSegW - 4) / 2, forSegment: 0)
             mmSeg.setWidth((mmSegW - 4) / 2, forSegment: 1)
             mmSeg.controlSize = .small
@@ -3437,10 +4335,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
             }
             c.addSubview(mmSeg)
 
-            editField("API Key", value: d.minimaxKey, placeholder: "粘贴 MiniMax 接口密钥", secure: true, y: 72, in: c) { [weak self] v in
+            editField("API Key", value: d.minimaxKey, placeholder: L("Paste MiniMax API key", "粘贴 MiniMax 接口密钥"), secure: true, y: 72, in: c) { [weak self] v in
                 self?.draft?.minimaxKey = v
             }
-            editFieldWithMenu("模型", value: d.minimaxModel, placeholder: "speech-2.8-hd", y: 104, in: c, onEdit: { [weak self] v in
+            editFieldWithMenu(L("Model", "模型"), value: d.minimaxModel, placeholder: "speech-2.8-hd", y: 104, in: c, onEdit: { [weak self] v in
                 self?.draft?.minimaxModel = v
             }, buildMenu: { [weak self] in
                 let cur = self?.draft?.minimaxModel ?? ""
@@ -3452,17 +4350,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
             })
             let matchedMM = VoiceCatalog.findMiniMaxVoice(id: d.minimaxVoice)
             let mmBtnTitle: String = {
-                if d.minimaxManualVoice { return "✎ 手动输入复刻 / 自定义音色 ID" }
+                if d.minimaxManualVoice { return L("✎ Custom / Cloned Voice ID", "✎ 手动输入复刻 / 自定义音色 ID") }
                 if let m = matchedMM { return m.displayLabel }
-                return d.minimaxVoice.isEmpty ? "点击选择音色" : d.minimaxVoice
+                return d.minimaxVoice.isEmpty ? L("Choose Voice", "点击选择音色") : d.minimaxVoice
             }()
-            menuSelectorRow("音色", title: mmBtnTitle, y: 136, in: c) { [weak self] in
+            menuSelectorRow(L("Voice", "音色"), title: mmBtnTitle, y: 136, in: c) { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
                 return VoiceCatalog.buildVoiceMenu(
                     featuredIds: VoiceCatalog.minimaxFeaturedIds,
                     allVoices: VoiceCatalog.minimaxVoices,
                     currentId: cur.minimaxVoice,
-                    manualItemTitle: "✎ 手动输入复刻 / 自定义音色 ID…",
+                    manualItemTitle: L("✎ Enter Custom / Cloned Voice ID…", "✎ 手动输入复刻 / 自定义音色 ID…"),
                     isManualActive: cur.minimaxManualVoice,
                     onSelect: { [weak self] opt in
                         self?.onClearNotice()
@@ -3478,24 +4376,28 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 )
             }
             if d.minimaxManualVoice {
-                editField("音色 ID", value: d.minimaxVoice, placeholder: "输入克隆音色或系统音色 ID", y: 168, in: c) { [weak self] v in
+                editField(L("Voice ID", "音色 ID"), value: d.minimaxVoice, placeholder: L("Enter cloned or system voice ID", "输入克隆音色或系统音色 ID"), y: 168, in: c) { [weak self] v in
                     self?.draft?.minimaxVoice = v
                 }
             }
             y += c.frame.height + 10
-            text("内置海螺 / MiniMax 全部 \(VoiceCatalog.minimaxVoices.count) 款官方男女声与多语种音色（24kHz 流式 PCM）。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
+            text(Lfmt(
+                "Includes all {0} official MiniMax multilingual voices (24kHz streaming PCM).",
+                "内置海螺 / MiniMax 全部 {0} 款官方男女声与多语种音色（24kHz 流式 PCM）。",
+                ["\(VoiceCatalog.minimaxVoices.count)"]
+            ), size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
             y += 32
 
         case .gemini:
             editField("API Key", value: d.geminiKey, placeholder: "AIza… / AQ.…", secure: true, y: 40, in: c) { [weak self] v in self?.draft?.geminiKey = v }
-            editFieldWithMenu("模型", value: d.geminiModel, placeholder: "gemini-3.8-flash-lite-tts", y: 72, in: c, onEdit: { [weak self] v in
+            editFieldWithMenu(L("Model", "模型"), value: d.geminiModel, placeholder: "gemini-3.8-flash-lite-tts", y: 72, in: c, onEdit: { [weak self] v in
                 self?.draft?.geminiModel = v
             }, buildMenu: { [weak self] in
                 let cur = self?.draft?.geminiModel ?? ""
                 return VoiceCatalog.buildModelMenu(presets: [
-                    ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-lite-tts（极速朗读 · 推荐）"),
-                    ("gemini-3.8-flash-tts", "gemini-3.8-flash-tts（高表现力旗舰）"),
-                    ("gemini-3.1-flash-tts-preview", "gemini-3.1-flash-tts-preview（备用免费额度）"),
+                    ("gemini-3.8-flash-lite-tts", L("gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)", "gemini-3.8-flash-lite-tts（极速朗读 · 推荐）")),
+                    ("gemini-3.8-flash-tts", L("gemini-3.8-flash-tts (Expressive flagship)", "gemini-3.8-flash-tts（高表现力旗舰）")),
+                    ("gemini-3.1-flash-tts-preview", L("gemini-3.1-flash-tts-preview (Backup free pool)", "gemini-3.1-flash-tts-preview（备用免费额度）")),
                 ], currentModel: cur) { [weak self] picked in
                     self?.onClearNotice()
                     self?.draft?.geminiModel = picked
@@ -3504,17 +4406,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
             })
             let matchedGem = VoiceCatalog.findGeminiVoice(id: d.geminiVoice)
             let gemBtnTitle: String = {
-                if d.geminiManualVoice { return "✎ 手动输入音色名" }
+                if d.geminiManualVoice { return L("✎ Custom Voice Name", "✎ 手动输入音色名") }
                 if let m = matchedGem { return m.displayLabel }
-                return d.geminiVoice.isEmpty ? "点击选择音色" : d.geminiVoice
+                return d.geminiVoice.isEmpty ? L("Choose Voice", "点击选择音色") : d.geminiVoice
             }()
-            menuSelectorRow("音色", title: gemBtnTitle, y: 104, in: c) { [weak self] in
+            menuSelectorRow(L("Voice", "音色"), title: gemBtnTitle, y: 104, in: c) { [weak self] in
                 let cur = self?.draft ?? ProfileDraft()
                 return VoiceCatalog.buildVoiceMenu(
                     featuredIds: ["Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon", "Fenrir", "Orus"],
                     allVoices: VoiceCatalog.geminiVoices,
                     currentId: cur.geminiVoice,
-                    manualItemTitle: "✎ 手动输入新音色名…",
+                    manualItemTitle: L("✎ Enter Custom Voice Name…", "✎ 手动输入新音色名…"),
                     isManualActive: cur.geminiManualVoice,
                     onSelect: { [weak self] opt in
                         self?.onClearNotice()
@@ -3530,20 +4432,26 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 )
             }
             if d.geminiManualVoice {
-                editField("音色 ID", value: d.geminiVoice, placeholder: "例如：Kore / Puck", y: 136, in: c) { [weak self] v in
+                editField(L("Voice ID", "音色 ID"), value: d.geminiVoice, placeholder: L("e.g. Kore / Puck", "例如：Kore / Puck"), y: 136, in: c) { [weak self] v in
                     self?.draft?.geminiVoice = v
                 }
             }
             y += c.frame.height + 10
-            text("在 Google AI Studio 免费获取 Key；音色菜单已内置全部 30 款官方男女声。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
+            text(L(
+                "Get a free key in Google AI Studio. Includes all 30 official Gemini voices.",
+                "在 Google AI Studio 免费获取 Key；音色菜单已内置全部 30 款官方男女声。"
+            ), size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
             y += 32
 
         case .cli:
-            editField("命令", value: d.cliCommand, placeholder: "例如：python3 ~/tts.py", y: 40, in: c) { [weak self] v in self?.draft?.cliCommand = v }
+            editField(L("Command", "命令"), value: d.cliCommand, placeholder: L("e.g. python3 ~/tts.py", "例如：python3 ~/tts.py"), y: 40, in: c) { [weak self] v in self?.draft?.cliCommand = v }
             y += c.frame.height + 10
-            text("命令从 stdin 读文字，向 stdout 吐 24kHz 16-bit 单声道 PCM 或 WAV 流；可接本地模型或任意客户端桥接。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
+            text(L(
+                "Reads UTF-8 text from stdin and streams 24kHz 16-bit mono PCM or WAV to stdout.",
+                "命令从 stdin 读文字，向 stdout 吐 24kHz 16-bit 单声道 PCM 或 WAV 流；可接本地模型或任意客户端桥接。"
+            ), size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
             y += 38
-            pill("填入本机测试示例", x: outerPad, y: y, w: 130, in: root) { [weak self] in
+            pill(L("Fill Local Demo Command", "填入本机测试示例"), x: outerPad, y: y, w: 168, in: root) { [weak self] in
                 self?.draft?.cliCommand = "f=$(mktemp -t voxtap); trap \"rm -f '$f'\" EXIT; say -o \"$f\" --file-format=WAVE --data-format=LEI16@24000 \"$(cat)\" && cat \"$f\""
                 self?.reload()
             }
@@ -3551,22 +4459,22 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
 
         let hint = hintLabel(y: y)
-        if let err = getNotice(), !err.contains("辅助功能") { hint.stringValue = err }
+        if let err = getNotice(), !isAccessibilityNotice() { hint.stringValue = err }
         y += 38
 
         if let editId = d.editingId {
-            pill("删除", x: outerPad, y: y, w: 64, in: root, tint: .systemRed) { [weak self] in
+            pill(L("Delete", "删除"), x: outerPad, y: y, w: 64, in: root, tint: .systemRed) { [weak self] in
                 self?.deleteProfile(editId)
             }
         }
-        pill("试听", x: W - outerPad - 70 - 8 - 70, y: y, w: 70, in: root) { [weak self] in
+        pill(L("Test", "试听"), x: W - outerPad - 70 - 8 - 70, y: y, w: 70, in: root) { [weak self] in
             guard let cur = self?.draft else { return }
             self?.onClearNotice()
             let prof = cur.toProfile(defaultName: defaultName)
             guard prof.isReady else { hint.stringValue = prof.missingHint; return }
             self?.onTestProfile(prof)
         }
-        pill("保存", x: W - outerPad - 70, y: y, w: 70, in: root, primary: true) { [weak self] in
+        pill(L("Save", "保存"), x: W - outerPad - 70, y: y, w: 70, in: root, primary: true) { [weak self] in
             guard let cur = self?.draft else { return }
             let prof = cur.toProfile(defaultName: defaultName)
             guard prof.isReady else { hint.stringValue = prof.missingHint; return }
@@ -3586,35 +4494,145 @@ final class PanelController: NSObject, NSPopoverDelegate {
     // MARK: hotkey page
 
     private func buildHotkey() -> CGFloat {
-        var y = header("触发键设置")
-        sectionLabel("修饰键", y: y); y += 18
-        let mc = card(y: y, h: CGFloat(ModifierFamily.allCases.count) * 36 + 8)
-        for (i, m) in ModifierFamily.allCases.enumerated() {
-            let row = HoverRow(frame: NSRect(x: 0, y: 4 + CGFloat(i) * 36, width: CW, height: 36))
-            row.onClick = { [weak self] in cfg.hotkeyMod = m; cfg.save(); self?.reload() }
-            text("\(m.title)  \(m.symbol)", x: innerPad, y: 0, w: CW - innerPad * 2 - 22, rowH: 36, in: row)
-            if cfg.hotkeyMod == m { addCheck(row) }
+        var y = header(L("Trigger Key", "触发键设置"))
+        sectionLabel(L("Set Shortcut", "设置快捷键"), y: y); y += 18
+        let ic = card(y: y, h: 44)
+        let isRecMain = (recordTarget == .main)
+        let mainBox = ShortcutInputBox(
+            frame: NSRect(x: innerPad, y: 7, width: CW - innerPad * 2, height: 30),
+            isRecording: isRecMain,
+            displayValue: "",
+            placeholder: isRecMain
+                ? L("Listening… press key or combo (Esc to cancel)", "正在监听…请按单键或组合键（Esc 取消）")
+                : L("Click & press single key or shortcut…", "点击此处按下单键或组合快捷键…"),
+            livePreview: isRecMain ? liveModPreview : ""
+        )
+        mainBox.onClick = { [weak self] in
+            guard let self else { return }
+            if self.recordTarget == .main { self.stopRecording(resumeHotkeys: true); self.reload() }
+            else { self.startRecording(.main) }
+        }
+        if isRecMain { activeInputBox = mainBox }
+        ic.addSubview(mainBox)
+        y += ic.frame.height + (hotkeyHint.isEmpty ? 12 : 6)
+
+        if !hotkeyHint.isEmpty {
+            text("⚠️ " + hotkeyHint, size: 11, color: hotkeyHintIsError ? .systemOrange : .systemGreen,
+                 x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
+            y += 34
+        }
+
+        sectionLabel(L("Modifier Key", "修饰键"), y: y); y += 18
+        let showCustomRow = cfg.hasCustomCombo || cfg.hotkeyMode == .combo
+        let totalRows = (showCustomRow ? 1 : 0) + ModifierFamily.allCases.count
+        let mc = card(y: y, h: CGFloat(totalRows) * 36 + 8)
+        var rowIdx = 0
+
+        if showCustomRow {
+            let row = HoverRow(frame: NSRect(x: 0, y: 4, width: CW, height: 36))
+            row.onClick = { [weak self] in
+                cfg.hotkeyMode = .combo; cfg.hasCustomCombo = true; cfg.save()
+                self?.onHotkeyChanged(); self?.reload()
+            }
+            text("\(cfg.hotkeyCombo.displayString)  ·  \(L("Custom", "自定义"))",
+                 weight: .medium, x: innerPad, y: 0, w: CW - innerPad * 2 - 54, rowH: 36, in: row)
+            if cfg.hotkeyMode == .combo {
+                let c = NSImageView(frame: NSRect(x: CW - innerPad - 44, y: 10, width: 16, height: 16))
+                c.image = symbol("checkmark", size: 13)
+                c.contentTintColor = Theme.accent
+                row.addSubview(c)
+            }
+            let del = circleButton("xmark", tint: .secondaryLabelColor, bg: NSColor.labelColor.withAlphaComponent(0.08),
+                                   tip: L("Clear", "清除")) { [weak self] in
+                cfg.hasCustomCombo = false
+                if cfg.hotkeyMode == .combo { cfg.hotkeyMode = .singleTap }
+                cfg.save()
+                self?.onHotkeyChanged(); self?.reload()
+            }
+            del.frame.origin = NSPoint(x: CW - innerPad - 24, y: 6)
+            row.addSubview(del)
             mc.addSubview(row)
+            rowIdx += 1
+        }
+
+        for m in ModifierFamily.allCases {
+            let row = HoverRow(frame: NSRect(x: 0, y: 4 + CGFloat(rowIdx) * 36, width: CW, height: 36))
+            row.onClick = { [weak self] in
+                cfg.hotkeyMode = .singleTap; cfg.hotkeyMod = m; cfg.save()
+                self?.onHotkeyChanged(); self?.reload()
+            }
+            text("\(m.title)  \(m.symbol)", x: innerPad, y: 0, w: CW - innerPad * 2 - 22, rowH: 36, in: row)
+            if cfg.hotkeyMode != .combo && cfg.hotkeyMod == m { addCheck(row) }
+            mc.addSubview(row)
+            rowIdx += 1
         }
         y += mc.frame.height + 12
-        sectionLabel("按键位置", y: y); y += 18
-        let sc = card(y: y, h: CGFloat(KeySide.allCases.count) * 36 + 8)
-        for (i, s) in KeySide.allCases.enumerated() {
-            let row = HoverRow(frame: NSRect(x: 0, y: 4 + CGFloat(i) * 36, width: CW, height: 36))
-            row.onClick = { [weak self] in cfg.hotkeySide = s; cfg.save(); self?.reload() }
-            text(s.title, x: innerPad, y: 0, w: CW - innerPad * 2 - 22, rowH: 36, in: row)
-            if cfg.hotkeySide == s { addCheck(row) }
-            sc.addSubview(row)
+
+        if cfg.hotkeyMode != .combo {
+            sectionLabel(L("Key Side", "按键位置"), y: y); y += 18
+            let sc = card(y: y, h: CGFloat(KeySide.allCases.count) * 36 + 8)
+            for (i, s) in KeySide.allCases.enumerated() {
+                let row = HoverRow(frame: NSRect(x: 0, y: 4 + CGFloat(i) * 36, width: CW, height: 36))
+                row.onClick = { [weak self] in cfg.hotkeySide = s; cfg.save(); self?.onHotkeyChanged(); self?.reload() }
+                text(s.title, x: innerPad, y: 0, w: CW - innerPad * 2 - 22, rowH: 36, in: row)
+                if cfg.hotkeySide == s { addCheck(row) }
+                sc.addSubview(row)
+            }
+            y += sc.frame.height + 12
         }
-        y += sc.frame.height + 10
-        text("当前：\(cfg.hotkeyDisplayName)。选中文字后单击一下朗读，再单击一下停止。", size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 30, in: root, wrap: true)
-        return y + 30 + outerPad
+
+        sectionLabel(L("Terminal & Clipboard", "终端与剪贴板接力"), y: y); y += 18
+        let clipCard = card(y: y, h: 2 * 36 + 8)
+        switchRow(L("Fresh copy relay (⌘C → tap in 8s)", "复制后 8 秒内按键直接朗读"), on: cfg.recentCopyFallback, y: 4, in: clipCard) {
+            cfg.recentCopyFallback = $0; cfg.save()
+        }
+        text(L("Clipboard Key", "剪贴板快捷键"), x: innerPad, y: 40, w: 104, rowH: 36, in: clipCard)
+        let isRecClip = (recordTarget == .clipboard)
+        if let clip = cfg.clipboardCombo, !isRecClip {
+            let clipBox = ShortcutInputBox(
+                frame: NSRect(x: 122, y: 45, width: 138, height: 26),
+                isRecording: false,
+                displayValue: clip.displayString,
+                placeholder: L("Optional shortcut…", "点击设置（可选）"),
+                livePreview: ""
+            )
+            clipBox.onClick = { [weak self] in self?.startRecording(.clipboard) }
+            clipCard.addSubview(clipBox)
+            pill("×", x: 264, y: 46, w: 30, in: clipCard) { [weak self] in
+                cfg.clipboardCombo = nil; cfg.save()
+                self?.hotkeyHint = ""
+                self?.onHotkeyChanged()
+                self?.reload()
+            }
+        } else {
+            let clipBox = ShortcutInputBox(
+                frame: NSRect(x: 122, y: 45, width: CW - innerPad - 122, height: 26),
+                isRecording: isRecClip,
+                displayValue: "",
+                placeholder: isRecClip ? L("Press keys…", "请按下按键…") : L("Optional shortcut…", "点击设置（可选）"),
+                livePreview: isRecClip ? liveModPreview : ""
+            )
+            clipBox.onClick = { [weak self] in
+                guard let self else { return }
+                if self.recordTarget == .clipboard { self.stopRecording(resumeHotkeys: true); self.reload() }
+                else { self.startRecording(.clipboard) }
+            }
+            if isRecClip { activeInputBox = clipBox }
+            clipCard.addSubview(clipBox)
+        }
+        y += clipCard.frame.height + 10
+
+        let tip: String = (cfg.hotkeyMode == .combo)
+            ? Lfmt("Press {0} to read selected text; press again to stop.", "按下 {0} 朗读选中文字，再按一次停止。", [cfg.hotkeyDisplayName])
+            : Lfmt("Current: {0}. Select text, tap once to read, tap again to stop.", "当前：{0}。选中文字后单击一下朗读，再单击一下停止。", [cfg.hotkeyDisplayName])
+        text(tip, size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 34, in: root, wrap: true)
+        return y + 34 + outerPad
     }
 
     private func addCheck(_ row: NSView) {
         let c = NSImageView(frame: NSRect(x: CW - innerPad - 16, y: 10, width: 16, height: 16))
         c.image = symbol("checkmark", size: 13)
-        c.contentTintColor = .controlAccentColor
+        c.contentTintColor = Theme.accent
         row.addSubview(c)
     }
 
@@ -3631,26 +4649,87 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private func buildMore() -> CGFloat {
-        var y = header("更多设置")
-        sectionLabel("个性化", y: y); y += 18
+        var y = header(L("More Settings", "更多设置"))
+        sectionLabel(L("Reading", "个性化"), y: y); y += 18
         let pc = card(y: y, h: 2 * 36 + 8)
-        switchRow("朗读括号内文字（跳 [1] 角标）", on: cfg.readBrackets, y: 4, in: pc) { cfg.readBrackets = $0; cfg.save() }
-        switchRow("自动跳过网址链接", on: cfg.skipURLs, y: 40, in: pc) { cfg.skipURLs = $0; cfg.save() }
+        switchRow(L("Read text in brackets (skip [1])", "朗读括号内文字（跳 [1] 角标）"), on: cfg.readBrackets, y: 4, in: pc) { cfg.readBrackets = $0; cfg.save() }
+        switchRow(L("Skip URLs automatically", "自动跳过网址链接"), on: cfg.skipURLs, y: 40, in: pc) { cfg.skipURLs = $0; cfg.save() }
         y += pc.frame.height + 12
-        sectionLabel("系统", y: y); y += 18
-        let sc = card(y: y, h: 3 * 36 + 8)
-        switchRow("开机自动启动", on: SMAppService.mainApp.status == .enabled, y: 4, in: sc) { on in
+        sectionLabel(L("System", "系统"), y: y); y += 18
+        let sc = card(y: y, h: 4 * 36 + 8)
+        text(L("Language", "语言"), x: innerPad, y: 4, w: 84, rowH: 36, in: sc)
+        let langW = CW - innerPad * 2 - 88
+        let langPopup = ClosurePopUpButton(frame: NSRect(x: innerPad + 88, y: 10, width: langW, height: 24), pullsDown: false)
+        langPopup.font = .systemFont(ofSize: 12)
+        langPopup.controlSize = .small
+        for lang in AppLanguage.allCases {
+            langPopup.addItem(withTitle: lang.menuTitle)
+        }
+        if let idx = AppLanguage.allCases.firstIndex(of: cfg.language) {
+            langPopup.selectItem(at: idx)
+        }
+        langPopup.handler = { [weak self] idx in
+            guard idx >= 0 && idx < AppLanguage.allCases.count else { return }
+            let next = AppLanguage.allCases[idx]
+            guard cfg.language != next else { return }
+            cfg.language = next
+            cfg.save()
+            self?.onLanguageChanged()
+            self?.reload()
+        }
+        sc.addSubview(langPopup)
+        switchRow(L("Launch at Login", "开机自动启动"), on: SMAppService.mainApp.status == .enabled, y: 40, in: sc) { on in
             do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { log("autostart failed: \(error)") }
         }
-        text("辅助功能权限", x: innerPad, y: 40, w: 140, rowH: 36, in: sc)
+        text(L("Accessibility", "辅助功能权限"), x: innerPad, y: 76, w: 140, rowH: 36, in: sc)
         if AXIsProcessTrusted() {
-            text("已开启", size: 12, color: .systemGreen, align: .right, x: CW - innerPad - 80, y: 40, w: 80, rowH: 36, in: sc)
+            text(L("Granted", "已开启"), size: 12, color: .systemGreen, align: .right, x: CW - innerPad - 80, y: 76, w: 80, rowH: 36, in: sc)
         } else {
-            pill("打开设置…", x: CW - innerPad - 84, y: 46, w: 84, in: sc) { openAccessibilitySettings() }
+            pill(L("Settings…", "打开设置…"), x: CW - innerPad - 86, y: 82, w: 86, in: sc) { openAccessibilitySettings() }
         }
-        text("运行日志", x: innerPad, y: 76, w: 140, rowH: 36, in: sc)
-        pill("打开日志…", x: CW - innerPad - 84, y: 82, w: 84, in: sc) { NSWorkspace.shared.open(logFile) }
-        y += sc.frame.height + outerPad
+        text(L("Debug Log", "运行日志"), x: innerPad, y: 112, w: 140, rowH: 36, in: sc)
+        pill(L("Open Log…", "打开日志…"), x: CW - innerPad - 86, y: 118, w: 86, in: sc) { NSWorkspace.shared.open(logFile) }
+        y += sc.frame.height + 12
+
+        sectionLabel(L("About", "关于"), y: y); y += 18
+        let ac = card(y: y, h: 2 * 36 + 8)
+        text("VoxTap v\(appVersion)", weight: .medium, x: innerPad, y: 4, w: 150, rowH: 36, in: ac)
+        switch updateState {
+        case .idle:
+            pill(L("Check Update", "检查更新"), x: CW - innerPad - 104, y: 10, w: 104, in: ac) { [weak self] in
+                self?.updateState = .checking
+                self?.reload()
+                UpdateChecker.check { [weak self] st in
+                    self?.updateState = st
+                    self?.reload()
+                }
+            }
+        case .checking:
+            text(L("Checking…", "检查中…"), size: 12, color: .secondaryLabelColor, align: .right, x: CW - innerPad - 104, y: 4, w: 104, rowH: 36, in: ac)
+        case .upToDate:
+            text(L("Up to Date ✓", "已是最新 ✓"), size: 12, color: .systemGreen, align: .right, x: CW - innerPad - 110, y: 4, w: 110, rowH: 36, in: ac)
+        case .available(let ver, let url):
+            pill(Lfmt("Get v{0}↗", "下载 v{0}↗", [ver]), x: CW - innerPad - 104, y: 10, w: 104, in: ac, primary: true) {
+                NSWorkspace.shared.open(url)
+            }
+        case .failed:
+            pill(L("Retry", "重试"), x: CW - innerPad - 76, y: 10, w: 76, in: ac, tint: .systemOrange) { [weak self] in
+                self?.updateState = .checking
+                self?.reload()
+                UpdateChecker.check { [weak self] st in
+                    self?.updateState = st
+                    self?.reload()
+                }
+            }
+        }
+        text(L("Links", "项目主页"), x: innerPad, y: 40, w: 128, rowH: 36, in: ac)
+        pill(L("Website↗", "官网↗"), x: CW - innerPad - 68 - 6 - 72, y: 46, w: 72, in: ac) {
+            if let u = URL(string: "https://lianglive.com/voxtap/") { NSWorkspace.shared.open(u) }
+        }
+        pill("GitHub↗", x: CW - innerPad - 68, y: 46, w: 68, in: ac) {
+            if let u = URL(string: "https://github.com/lianglive/voxtap") { NSWorkspace.shared.open(u) }
+        }
+        y += ac.frame.height + outerPad
         return y
     }
 
@@ -3729,50 +4808,81 @@ final class PanelController: NSObject, NSPopoverDelegate {
             }
         }
 
-        // 1. Audit Home (empty), Home (sample profiles), Editor (all 4 provider forms), Hotkey, More, Home (12-item scrollable)
-        cfg = AppConfig()
-        auditOne(.home, tag: "home_empty")
+        GlassSlider.animTimeForTest = 1.25
+        defer { GlassSlider.animTimeForTest = nil }
 
-        let cliSample = VoiceProfile(id: "smoke-1", name: "自定义一", provider: .cli, command: "/usr/bin/say test")
-        let localSample = VoiceProfile(id: "smoke-2", name: "本地语音", provider: .cli, command: "/usr/local/bin/my-tts")
-        cfg.profiles = [localSample, cliSample]
-        cfg.selectedProfileId = "smoke-2"
-        auditOne(.home, tag: "home_multi", renderFile: "home")
+        // 1. Audit all routes in English, Simplified Chinese, and Japanese + smoke-audit all other built-in languages
+        for lang in [AppLanguage.en, AppLanguage.zh, AppLanguage.ja] {
+            let pfx = lang.rawValue
+            cfg = AppConfig()
+            cfg.language = lang
+            auditOne(.home, tag: "\(pfx)_home_empty")
 
-        draft = ProfileDraft(provider: .openai)
-        auditOne(.profileEditor, tag: "editor_openai", renderFile: "editor_openai")
-        draft = ProfileDraft(provider: .xai)
-        auditOne(.profileEditor, tag: "editor_xai", renderFile: "editor_xai")
-        var volc3Draft = ProfileDraft(provider: .volcengine)
-        volc3Draft.volcVersion = .v3
-        draft = volc3Draft
-        auditOne(.profileEditor, tag: "editor_volcengine_3", renderFile: "editor_volcengine_3")
-        var volc2Draft = ProfileDraft(provider: .volcengine)
-        volc2Draft.volcVersion = .v2
-        volc2Draft.volcVoice = VolcVersion.v2.defaultVoiceId
-        draft = volc2Draft
-        auditOne(.profileEditor, tag: "editor_volcengine_2", renderFile: "editor_volcengine_2")
-        var volcManual = volc3Draft
-        volcManual.volcManualVoice = true
-        draft = volcManual
-        auditOne(.profileEditor, tag: "editor_volcengine_manual")
-        draft = ProfileDraft(provider: .minimax)
-        auditOne(.profileEditor, tag: "editor_minimax", renderFile: "editor_minimax")
-        draft = ProfileDraft(provider: .gemini)
-        auditOne(.profileEditor, tag: "editor_gemini", renderFile: "editor_gemini")
-        draft = ProfileDraft(provider: .cli)
-        auditOne(.profileEditor, tag: "editor_cli_new", renderFile: "editor_cli_new")
-        draft = ProfileDraft.from(cliSample)
-        auditOne(.profileEditor, tag: "editor_cli_edit", renderFile: "editor_cli_edit")
-        draft = nil
-        auditOne(.hotkey, tag: "hotkey", renderFile: "hotkey")
-        auditOne(.more, tag: "more", renderFile: "more")
+            let cliSample = VoiceProfile(id: "smoke-1", name: lang == .zh ? "自定义一" : "Custom 1", provider: .cli, command: "/usr/bin/say test")
+            let localSample = VoiceProfile(id: "smoke-2", name: lang == .zh ? "本地语音" : "Local Voice", provider: .cli, command: "/usr/local/bin/my-tts")
+            cfg.profiles = [localSample, cliSample]
+            cfg.selectedProfileId = "smoke-2"
+            if lang == .zh {
+                cfg.speed = 1.00
+                auditOne(.home, tag: "zh_home_100", renderFile: "zh_home_100")
+                cfg.speed = 1.65
+                auditOne(.home, tag: "zh_home_165", renderFile: "zh_home_165")
+                cfg.speed = 2.00
+                auditOne(.home, tag: "zh_home_200", renderFile: "zh_home_200")
+                cfg.speed = 1.30
+            }
+            auditOne(.home, tag: "\(pfx)_home_multi", renderFile: "\(pfx)_home")
 
-        cfg.profiles = (1...12).map { VoiceProfile(id: "p\($0)", name: "自定义\(AppConfig.chineseIndex($0))", provider: .cli, command: "echo ok") }
-        cfg.selectedProfileId = "p1"
-        auditOne(.home, tag: "home_scroll")
-        if root.frame.height <= maxPopoverH {
-            fail("home_scroll: expected document height > \(maxPopoverH), got \(root.frame.height)")
+            draft = ProfileDraft(provider: .openai)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_openai", renderFile: "\(pfx)_editor_openai")
+            draft = ProfileDraft(provider: .xai)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_xai", renderFile: "\(pfx)_editor_xai")
+            var volc3Draft = ProfileDraft(provider: .volcengine)
+            volc3Draft.volcVersion = .v3
+            draft = volc3Draft
+            auditOne(.profileEditor, tag: "\(pfx)_editor_volcengine_3", renderFile: "\(pfx)_editor_volcengine_3")
+            var volc2Draft = ProfileDraft(provider: .volcengine)
+            volc2Draft.volcVersion = .v2
+            volc2Draft.volcVoice = VolcVersion.v2.defaultVoiceId
+            draft = volc2Draft
+            auditOne(.profileEditor, tag: "\(pfx)_editor_volcengine_2", renderFile: "\(pfx)_editor_volcengine_2")
+            var volcManual = volc3Draft
+            volcManual.volcManualVoice = true
+            draft = volcManual
+            auditOne(.profileEditor, tag: "\(pfx)_editor_volcengine_manual")
+            draft = ProfileDraft(provider: .minimax)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_minimax", renderFile: "\(pfx)_editor_minimax")
+            draft = ProfileDraft(provider: .gemini)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_gemini", renderFile: "\(pfx)_editor_gemini")
+            draft = ProfileDraft(provider: .cli)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_cli_new", renderFile: "\(pfx)_editor_cli_new")
+            draft = ProfileDraft.from(cliSample)
+            auditOne(.profileEditor, tag: "\(pfx)_editor_cli_edit", renderFile: "\(pfx)_editor_cli_edit")
+            draft = nil
+            cfg.hotkeyMode = .singleTap
+            auditOne(.hotkey, tag: "\(pfx)_hotkey", renderFile: "\(pfx)_hotkey")
+            cfg.hotkeyMode = .doubleTap
+            auditOne(.hotkey, tag: "\(pfx)_hotkey_double")
+            cfg.hotkeyMode = .combo
+            cfg.clipboardCombo = KeyCombo(keyCode: 9, carbonModifiers: UInt32(optionKey))
+            auditOne(.hotkey, tag: "\(pfx)_hotkey_combo", renderFile: "\(pfx)_hotkey_combo")
+            cfg.hotkeyMode = .singleTap
+            cfg.clipboardCombo = nil
+            auditOne(.more, tag: "\(pfx)_more", renderFile: "\(pfx)_more")
+
+            cfg.profiles = (1...24).map { VoiceProfile(id: "p\($0)", name: lang == .zh ? "自定义\(AppConfig.chineseIndex($0))" : "Custom \($0)", provider: .cli, command: "echo ok") }
+            cfg.selectedProfileId = "p1"
+            auditOne(.home, tag: "\(pfx)_home_scroll")
+            if root.frame.height <= maxPopoverH {
+                fail("\(pfx)_home_scroll: expected document height > \(maxPopoverH), got \(root.frame.height)")
+            }
+        }
+        for lang in [AppLanguage.zhHant, .ko, .es, .fr, .de, .pt, .ru] {
+            cfg = AppConfig(); cfg.language = lang
+            draft = nil
+            auditOne(.home, tag: "\(lang.rawValue)_home")
+            auditOne(.more, tag: "\(lang.rawValue)_more")
+            auditOne(.hotkey, tag: "\(lang.rawValue)_hotkey")
         }
 
         cfg = savedCfg
@@ -3798,9 +4908,30 @@ final class VoxApp: NSObject, NSApplicationDelegate {
     private var status: NSStatusItem?
     private var current: SpeechSession?
     private var notice: String?
+    private var needsAccessibilityNotice = false
     private var tap: CFMachPort?
     private var keyDownAt: Date?
+    private var lastTapReleaseAt: Date?
+    private var emptyTapTimes: [Date] = []
     private let panel = PanelController()
+
+    private var activeNoticeText: String? {
+        if needsAccessibilityNotice {
+            return L(
+                "Accessibility permission required (toggle off & on if already enabled)",
+                "需要「辅助功能」权限（若已勾选请先关再开一次）"
+            )
+        }
+        return notice
+    }
+
+    private func testSampleText() -> String {
+        let raw = L(
+            "VoxTap is ready to use (text inside brackets is read naturally too)[1]. Enjoy instant read-aloud!",
+            "VoxTap 测试成功（括号里的内容也会自然读出来）[1]，现在可以开始使用了。"
+        )
+        return TextCleaner.normalize(raw, readBrackets: cfg.readBrackets, skipURLs: cfg.skipURLs)
+    }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         installEditMenu()
@@ -3812,9 +4943,10 @@ final class VoxApp: NSObject, NSApplicationDelegate {
         }
 
         panel.isSpeaking = { [weak self] in self?.current != nil }
-        panel.getNotice = { [weak self] in self?.notice }
+        panel.getNotice = { [weak self] in self?.activeNoticeText }
+        panel.isAccessibilityNotice = { [weak self] in self?.needsAccessibilityNotice == true }
         panel.onClearNotice = { [weak self] in
-            guard let self, let n = self.notice, !n.contains("辅助功能") else { return }
+            guard let self, !self.needsAccessibilityNotice, self.notice != nil else { return }
             self.notice = nil
             self.setIcon(active: self.current != nil)
         }
@@ -3823,16 +4955,37 @@ final class VoxApp: NSObject, NSApplicationDelegate {
             self?.setIcon(active: self?.current != nil)
             if cfg.activeProfile?.provider == .gemini { GeminiConnectionPool.shared.warmIfNeeded(force: true) }
         }
+        panel.onLanguageChanged = { [weak self] in
+            self?.installEditMenu()
+        }
+        panel.onHotkeyChanged = {
+            CarbonHotkeyCenter.shared.syncWithConfig()
+        }
+        panel.onSuspendHotkeys = {
+            CarbonHotkeyCenter.shared.suspend()
+        }
+        panel.onResumeHotkeys = {
+            CarbonHotkeyCenter.shared.resume()
+        }
+        CarbonHotkeyCenter.shared.onMainTrigger = { [weak self] in
+            self?.toggle(since: Date())
+        }
+        CarbonHotkeyCenter.shared.onClipboardTrigger = { [weak self] in
+            self?.toggleClipboard()
+        }
+        CarbonHotkeyCenter.shared.syncWithConfig()
         panel.onSpeedChanged = { [weak self] v in self?.current?.updateSpeed(v) }
         panel.onTestCurrent = { [weak self] in
-            let t = TextCleaner.normalize("VoxTap 测试成功（括号里的内容也会自然读出来）[1]，现在可以开始使用了。", readBrackets: cfg.readBrackets, skipURLs: cfg.skipURLs)
-            self?.stopCurrent()
-            self?.speak(t, profile: cfg.activeProfile)
+            guard let self else { return }
+            let t = self.testSampleText()
+            self.stopCurrent()
+            self.speak(t, profile: cfg.activeProfile)
         }
         panel.onTestProfile = { [weak self] prof in
-            let t = TextCleaner.normalize("VoxTap 测试成功（括号里的内容也会自然读出来）[1]，现在可以开始使用了。", readBrackets: cfg.readBrackets, skipURLs: cfg.skipURLs)
-            self?.stopCurrent()
-            self?.speak(t, profile: prof)
+            guard let self else { return }
+            let t = self.testSampleText()
+            self.stopCurrent()
+            self.speak(t, profile: prof)
         }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -3841,15 +4994,47 @@ final class VoxApp: NSObject, NSApplicationDelegate {
         setIcon(active: false)
 
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if !AXIsProcessTrustedWithOptions(opts) { setNotice("需要「辅助功能」权限（若已勾选请先关再开一次）") }
+        if !AXIsProcessTrustedWithOptions(opts) { setAccessibilityNotice(true) }
         if cfg.profiles.contains(where: { $0.provider == .gemini }) {
             GeminiConnectionPool.shared.warmIfNeeded(force: true)
         }
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+        let warmTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
             if cfg.activeProfile?.provider == .gemini { GeminiConnectionPool.shared.warmIfNeeded() }
         }
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTap() }
+        warmTimer.tolerance = 5.0
+        let tapTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTap() }
+        tapTimer.tolerance = 0.4
+        let clipTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in ClipboardTracker.shared.poll() }
+        clipTimer.tolerance = 0.15
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in
+            GeminiConnectionPool.shared.setSleeping(true, shouldWarm: false)
+        }
+        wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            GeminiConnectionPool.shared.setSleeping(false, shouldWarm: cfg.profiles.contains { $0.provider == .gemini })
+            self?.checkTap()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            GeminiConnectionPool.shared.setSleeping(false, shouldWarm: cfg.profiles.contains { $0.provider == .gemini })
+            self?.checkTap()
+        }
         checkTap()
+
+        // First-ever launch: pop open the menu-bar panel once so new users immediately see where VoxTap lives.
+        if !cfg.didShowWelcome {
+            cfg.didShowWelcome = true
+            cfg.save()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.panel.popover?.isShown != true else { return }
+                self.togglePanel()
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        stopCurrent()
+        CarbonHotkeyCenter.shared.unregisterAll()
     }
 
     /// Standard Edit menu so ⌘V / ⌘C / ⌘A work in the panel's text fields (this app has no menu bar of its own).
@@ -3857,15 +5042,15 @@ final class VoxApp: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "退出 VoxTap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("Quit VoxTap", "退出 VoxTap"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let editItem = NSMenuItem(); main.addItem(editItem)
-        let edit = NSMenu(title: "编辑"); editItem.submenu = edit
-        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let edit = NSMenu(title: L("Edit", "编辑")); editItem.submenu = edit
+        edit.addItem(withTitle: L("Undo", "撤销"), action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: L("Cut", "剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: L("Copy", "拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: L("Select All", "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         NSApp.mainMenu = main
     }
 
@@ -3876,7 +5061,7 @@ final class VoxApp: NSObject, NSApplicationDelegate {
     }
 
     private func setIcon(active: Bool) {
-        let name = active ? "waveform.circle.fill" : (notice == nil ? "waveform" : "exclamationmark.triangle")
+        let name = active ? "waveform.circle.fill" : (activeNoticeText == nil ? "waveform" : "exclamationmark.triangle")
         if let img = NSImage(systemSymbolName: name, accessibilityDescription: "VoxTap") {
             img.isTemplate = true
             status?.button?.image = img
@@ -3884,6 +5069,13 @@ final class VoxApp: NSObject, NSApplicationDelegate {
         } else {
             status?.button?.title = active ? "🔊" : "🎙"
         }
+    }
+
+    private func setAccessibilityNotice(_ needed: Bool) {
+        guard needsAccessibilityNotice != needed else { return }
+        needsAccessibilityNotice = needed
+        setIcon(active: current != nil)
+        panel.refreshIfShown()
     }
 
     private func setNotice(_ text: String?) {
@@ -3912,7 +5104,7 @@ final class VoxApp: NSObject, NSApplicationDelegate {
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         log("listening for trigger key")
-        if notice?.contains("辅助功能") == true { DispatchQueue.main.async { self.setNotice(nil) } }
+        if needsAccessibilityNotice { DispatchQueue.main.async { self.setAccessibilityNotice(false) } }
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
@@ -3920,9 +5112,14 @@ final class VoxApp: NSObject, NSApplicationDelegate {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
+        guard cfg.hotkeyMode != .combo else {
+            keyDownAt = nil; lastTapReleaseAt = nil
+            return
+        }
         let keycodes = cfg.hotkeyKeycodes, flag = cfg.hotkeyFlag
         guard type == .flagsChanged, keycodes.contains(event.getIntegerValueField(.keyboardEventKeycode)) else {
             keyDownAt = nil  // another key or a click: not a tap
+            lastTapReleaseAt = nil
             return
         }
         let others = CGEventFlags([.maskCommand, .maskControl, .maskShift, .maskAlternate, .maskSecondaryFn]).subtracting(flag)
@@ -3930,25 +5127,74 @@ final class VoxApp: NSObject, NSApplicationDelegate {
             keyDownAt = event.flags.intersection(others).isEmpty ? Date() : nil
         } else if let t = keyDownAt {
             keyDownAt = nil
-            if Date().timeIntervalSince(t) < 0.5 { DispatchQueue.main.async { self.toggle(since: t) } }
+            let now = Date()
+            if cfg.hotkeyMode == .singleTap {
+                if now.timeIntervalSince(t) < 0.5 { DispatchQueue.main.async { self.toggle(since: t) } }
+            } else {
+                // Double-tap modifier mode
+                guard now.timeIntervalSince(t) < 0.4 else { lastTapReleaseAt = nil; return }
+                if let prev = lastTapReleaseAt, now.timeIntervalSince(prev) < 0.34 {
+                    lastTapReleaseAt = nil
+                    DispatchQueue.main.async { self.toggle(since: t) }
+                } else {
+                    lastTapReleaseAt = now
+                }
+            }
         }
     }
 
     // MARK: speaking
 
-    private func toggle(since: Date) {
-        if current != nil { stopCurrent(); return }
+    private func speakRaw(_ trimmed: String, since: Date, source: String) {
+        emptyTapTimes.removeAll()
+        if !cfg.hasEverSpoken {
+            cfg.hasEverSpoken = true
+            cfg.save()
+        }
+        if notice != nil { setNotice(nil) }
         let prof = cfg.activeProfile
         if !cfg.selectedProfileId.isEmpty && prof == nil {
             cfg.selectedProfileId = ""; cfg.save(); panel.refreshIfShown()
         }
-        guard let raw = Selection.text(), case let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            log("no selected text"); NSSound.beep(); return
-        }
         let cleaned = TextCleaner.normalize(trimmed, readBrackets: cfg.readBrackets, skipURLs: cfg.skipURLs)
         let text = cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? trimmed : cleaned
-        log(String(format: "tap %.2fs, %d chars, engine=%@", Date().timeIntervalSince(since), text.count, prof?.provider.rawValue ?? "system"))
+        log(String(format: "%@ %.2fs, %d chars, engine=%@", source, Date().timeIntervalSince(since), text.count, prof?.provider.rawValue ?? "system"))
         speak(text, profile: prof, since: since)
+    }
+
+    private func toggle(since: Date) {
+        if current != nil { stopCurrent(); return }
+        if let raw = Selection.text() {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                speakRaw(trimmed, since: since, source: "tap")
+                return
+            }
+        }
+        if cfg.recentCopyFallback, let fresh = ClipboardTracker.shared.freshUserCopiedText(maxAge: 8.0) {
+            speakRaw(fresh, since: since, source: "fresh-clipboard")
+            return
+        }
+        log("no selected text"); NSSound.beep()
+        let now = Date()
+        emptyTapTimes.append(now)
+        emptyTapTimes = emptyTapTimes.filter { now.timeIntervalSince($0) <= 6.0 }
+        if !cfg.hasEverSpoken || emptyTapTimes.count >= 2 {
+            setNotice(Lfmt("Select text first (or press ⌘C), then press {0} to read.",
+                           "请先用鼠标选中文字（或 ⌘C 复制），再按 {0} 朗读", [cfg.hotkeyDisplayName]))
+            if !cfg.hasEverSpoken && panel.popover?.isShown != true {
+                togglePanel()
+            }
+        }
+    }
+
+    private func toggleClipboard() {
+        if current != nil { stopCurrent(); return }
+        let since = Date()
+        guard let clip = ClipboardTracker.shared.currentSafeClipboardText() else {
+            log("clipboard empty"); NSSound.beep(); return
+        }
+        speakRaw(clip, since: since, source: "clipboard")
     }
 
     func stopCurrent() {
@@ -3980,7 +5226,7 @@ final class VoxApp: NSObject, NSApplicationDelegate {
             case .success: self.setNotice(nil)
             case .failure(let e):
                 log("speech failed: \(e.localizedDescription)")
-                self.setNotice("朗读失败：\(String(e.localizedDescription.prefix(120)))")
+                self.setNotice(L("Speech failed: ", "朗读失败：") + String(e.localizedDescription.prefix(120)))
                 NSSound.beep()
             }
             self.panel.refreshIfShown()
@@ -4072,16 +5318,53 @@ func selfTest() -> Bool {
     check("DSP strips 4096B FLLR WAV & appends 200ms breath pause",
           out4096.count == 1000 + 4800 && out4096[0] == 0 && out4096[120] == 12000 && out4096[999] == 0 && out4096[1000...].allSatisfy { $0 == 0 })
 
+    let savedTestLang = cfg.language
+    defer { cfg.language = savedTestLang }
+
     let panelForTest = PanelController()
-    check("panel layout & alignment pass on all 6 routes", panelForTest.auditLayout())
+    check("panel layout & alignment pass on all routes (EN & ZH)", panelForTest.auditLayout())
 
     var c = AppConfig()
     let p1 = VoiceProfile(id: "id1", name: "自定义一", provider: .cli, command: "echo hi")
     let p2 = VoiceProfile(id: "id2", name: "豆包 2.0", provider: .volcengine, apiKey: "tok", appId: "123", model: "seed-tts-2.0", voice: "zh_female_wenroutaozi_uranus_bigtts")
-    c.profiles = [p1, p2]; c.selectedProfileId = "id1"; c.speed = 1.75
+    c.profiles = [p1, p2]; c.selectedProfileId = "id1"; c.speed = 1.75; c.language = .zh
     if let data = try? JSONEncoder().encode(c), let d = try? JSONDecoder().decode(AppConfig.self, from: data) {
-        check("config round-trip", d.speed == 1.75 && d.activeProfile == p1 && d.profiles.count == 2 && d.profiles[1] == p2)
-    } else { check("config round-trip", false) }
+        check("config round-trip (incl. language)", d.speed == 1.75 && d.language == .zh && d.activeProfile == p1 && d.profiles.count == 2 && d.profiles[1] == p2)
+    } else { check("config round-trip (incl. language)", false) }
+
+    // Default language is Follow System (.system); missing language key in legacy JSON also defaults to .system
+    let freshDefault = AppConfig()
+    let legacyNoLang = try? JSONDecoder().decode(AppConfig.self, from: Data(#"{"speed":1.2}"#.utf8))
+    let localeResolveOk = L10n.resolveSystemLanguage(preferred: ["zh-Hans-CN"]) == .zh
+        && L10n.resolveSystemLanguage(preferred: ["zh-Hant-TW"]) == .zhHant
+        && L10n.resolveSystemLanguage(preferred: ["ja-JP"]) == .ja
+        && L10n.resolveSystemLanguage(preferred: ["ko-KR"]) == .ko
+        && L10n.resolveSystemLanguage(preferred: ["es-MX"]) == .es
+        && L10n.resolveSystemLanguage(preferred: ["fr-FR"]) == .fr
+        && L10n.resolveSystemLanguage(preferred: ["de-DE"]) == .de
+        && L10n.resolveSystemLanguage(preferred: ["pt-BR"]) == .pt
+        && L10n.resolveSystemLanguage(preferred: ["ru-RU"]) == .ru
+        && L10n.resolveSystemLanguage(preferred: ["sw-KE"]) == .en
+    let jaRoundTrip: Bool = {
+        var s = AppConfig(); s.language = .ja
+        guard let d = try? JSONEncoder().encode(s), let dec = try? JSONDecoder().decode(AppConfig.self, from: d) else { return false }
+        return dec.language == .ja
+    }()
+    cfg.language = .en
+    let enVoiceLabel = VoiceCatalog.findGrokVoice(id: "eve")?.displayLabel ?? ""
+    cfg.language = .zh
+    let zhVoiceLabel = VoiceCatalog.findGrokVoice(id: "eve")?.displayLabel ?? ""
+    cfg.language = .ja
+    let jaVoiceLabel = VoiceCatalog.findGrokVoice(id: "eve")?.displayLabel ?? ""
+    check("i18n default Follow System + 10-language auto-detect & voice label localization",
+          freshDefault.language == .system
+          && legacyNoLang?.language == .system
+          && AppLanguage.allCases.first == .system
+          && localeResolveOk
+          && jaRoundTrip
+          && enVoiceLabel.contains("Female")
+          && zhVoiceLabel.contains("女声")
+          && jaVoiceLabel.contains("女性"))
 
     // Migrate legacy customPipes config cleanly
     let legacyMultiJSON = #"{"engine":"cli","activePipeId":"custom-1","customPipes":[{"id":"custom-1","name":"本地语音","command":"/tmp/my-tts"}],"speed":1.52}"#
@@ -4095,6 +5378,17 @@ func selfTest() -> Bool {
               legacyCLI.profiles.count == 1 && legacyCLI.profiles[0].name == "自定义一" && legacyCLI.profiles[0].command == "echo 123" && legacyCLI.activeProfile != nil)
     } else { check("legacy cliCommand migrates to 自定义一", false) }
 
+    cfg.language = .en
+    var enNameCfg = AppConfig()
+    let en1 = enNameCfg.nextDefaultName(for: .cli); enNameCfg.profiles.append(VoiceProfile(id: "1", name: en1, provider: .cli, command: "a"))
+    let en2 = enNameCfg.nextDefaultName(for: .cli); enNameCfg.profiles.append(VoiceProfile(id: "2", name: en2, provider: .cli, command: "b"))
+    enNameCfg.profiles.removeAll { $0.id == "1" }
+    let enFill = enNameCfg.nextDefaultName(for: .cli)
+    let ev1 = enNameCfg.nextDefaultName(for: .volcengine)
+    enNameCfg.profiles.append(VoiceProfile(id: "v1", name: ev1, provider: .volcengine, apiKey: "k", model: "seed-tts-3.0", voice: "vv"))
+    let ev2 = enNameCfg.nextDefaultName(for: .volcengine)
+
+    cfg.language = .zh
     var nameCfg = AppConfig()
     let n1 = nameCfg.nextDefaultName(for: .cli); nameCfg.profiles.append(VoiceProfile(id: "1", name: n1, provider: .cli, command: "a"))
     let n2 = nameCfg.nextDefaultName(for: .cli); nameCfg.profiles.append(VoiceProfile(id: "2", name: n2, provider: .cli, command: "b"))
@@ -4105,7 +5399,9 @@ func selfTest() -> Bool {
     nameCfg.profiles.append(VoiceProfile(id: "v1", name: v1, provider: .volcengine, apiKey: "k", model: "seed-tts-3.0", voice: "vv"))
     let v2 = nameCfg.nextDefaultName(for: .volcengine)
     let v20 = nameCfg.nextDefaultName(for: .volcengine, volcVersion: .v2)
-    check("auto-naming per provider & gap fill", n1 == "自定义一" && n2 == "自定义二" && n3 == "自定义三" && nFill == "自定义二" && v1 == "豆包 3.0" && v2 == "豆包 3.0 二" && v20 == "豆包 2.0")
+    check("auto-naming per provider & gap fill (EN & ZH)",
+          en1 == "Custom 1" && en2 == "Custom 2" && enFill == "Custom 1" && ev1 == "Doubao 3.0" && ev2 == "Doubao 3.0 2"
+          && n1 == "自定义一" && n2 == "自定义二" && n3 == "自定义三" && nFill == "自定义二" && v1 == "豆包 3.0" && v2 == "豆包 3.0 二" && v20 == "豆包 2.0")
 
     if let partial = try? JSONDecoder().decode(AppConfig.self, from: Data(#"{"speed":1.5}"#.utf8)) {
         check("config tolerates missing keys", partial.speed == 1.5 && partial.activeProfile == nil)
@@ -4120,7 +5416,14 @@ func selfTest() -> Bool {
         c2.hotkeySide = .both; okKeys = okKeys && c2.hotkeyKeycodes == [m.leftKey, m.rightKey]
     }
     check("4 modifiers x 3 sides map to the right key codes", okKeys)
-    check("hotkey display names", { var c3 = AppConfig(); c3.hotkeyMod = .option; c3.hotkeySide = .right; return c3.hotkeyDisplayName == "右 Option（⌥）" && d0.hotkeyDisplayName == "Control（左右均可 ⌃）" }())
+    check("hotkey display names (EN & ZH)", {
+        var c3 = AppConfig(); c3.hotkeyMod = .option; c3.hotkeySide = .right
+        cfg.language = .en
+        let enOk = c3.hotkeyDisplayName == "Right Option (⌥)" && d0.hotkeyDisplayName == "Control (Either ⌃)"
+        cfg.language = .zh
+        let zhOk = c3.hotkeyDisplayName == "右 Option（⌥）" && d0.hotkeyDisplayName == "Control（左右均可 ⌃）"
+        return enOk && zhOk
+    }())
     if let legacy = try? JSONDecoder().decode(AppConfig.self, from: Data(#"{"hotkeyId":"roption"}"#.utf8)) {
         check("legacy hotkey config migrates", legacy.hotkeyMod == .option && legacy.hotkeySide == .right)
     } else { check("legacy hotkey config migrates", false) }
@@ -4151,7 +5454,7 @@ func selfTest() -> Bool {
     let vOkAudio3 = { if case .success(let d) = vAudio3 { return d == Data([1, 2, 3, 4]) } else { return false } }()
     let vOkReady3 = { if case .success(let d) = vReady3 { return d == nil } else { return false } }()
     let vOkEnd = { if case .success(let d) = vEnd { return d == nil } else { return false } }()
-    let vOkErr = { if case .failure(let err) = vErr { return err.code == 45_000_010 && err.message.contains("开通授权") } else { return false } }()
+    let vOkErr = { if case .failure(let err) = vErr { return err.code == 45_000_010 && (err.message.contains("开通授权") || err.message.contains("grant")) } else { return false } }()
     let vOkErr3 = { if case .failure(let err) = vErr3 { return err.code == 401 } else { return false } }()
     let routeGuard = VolcVersion.from(model: "doubao-seed-tts-3.0", voice: "multi_female_xiaohe_taiwan_v3_uranus_bigtts") == .v3
         && VolcVersion.from(model: "seed-tts-2.0", voice: "zh_female_tianmeitaozi_uranus_bigtts") == .v2
@@ -4189,6 +5492,49 @@ func selfTest() -> Bool {
 
     check("speed snaps to 0.01 steps within 1.0-2.0", SpeedScale.snap(1.074) == 1.07 && SpeedScale.snap(0.5) == 1.0 && SpeedScale.snap(9) == 2.0 && SpeedScale.snap(1.366) == 1.37)
     check("speed labels", SpeedScale.format(1.0) == "1.00×" && SpeedScale.format(1.01) == "1.01×" && SpeedScale.format(1.37) == "1.37×" && SpeedScale.format(1.5) == "1.50×" && SpeedScale.format(2.0) == "2.00×")
+
+    // New v1.1.0 checks: HotkeyValidator, TriggerMode/KeyCombo round-trip, SystemSpeechSession 10-lang detection, UpdateChecker
+    let plainKey = KeyCombo(keyCode: 0, carbonModifiers: 0) // plain 'A'
+    let shiftKey = KeyCombo(keyCode: 0, carbonModifiers: UInt32(shiftKey)) // Shift+A
+    let cmdC = KeyCombo(keyCode: 8, carbonModifiers: UInt32(cmdKey))
+    let optS = KeyCombo(keyCode: 1, carbonModifiers: UInt32(optionKey))
+    let fnF5 = KeyCombo(keyCode: 96, carbonModifiers: 0)
+    let isFail: (Result<Void, VoxError>) -> Bool = { if case .failure = $0 { return true }; return false }
+    let isOk: (Result<Void, VoxError>) -> Bool = { if case .success = $0 { return true }; return false }
+    let hkValidOk = isFail(HotkeyValidator.validate(plainKey))
+        && isFail(HotkeyValidator.validate(shiftKey))
+        && isFail(HotkeyValidator.validate(cmdC))
+        && isFail(HotkeyValidator.validate(optS, otherCombo: optS))
+        && isOk(HotkeyValidator.validate(optS))
+        && isOk(HotkeyValidator.validate(fnF5))
+        && optS.displayString == "⌥S"
+        && KeyCombo(keyCode: 15, carbonModifiers: UInt32(controlKey | optionKey)).displayString == "⌃⌥R"
+    check("hotkey validator (blocks plain keys, ⌘C, duplicates; allows ⌥S & F5)", hkValidOk)
+
+    var hkCfg = AppConfig()
+    hkCfg.hotkeyMode = .combo
+    hkCfg.hotkeyCombo = KeyCombo(keyCode: 15, carbonModifiers: UInt32(controlKey | optionKey))
+    hkCfg.clipboardCombo = KeyCombo(keyCode: 9, carbonModifiers: UInt32(optionKey))
+    hkCfg.recentCopyFallback = false
+    if let d = try? JSONEncoder().encode(hkCfg), let dec = try? JSONDecoder().decode(AppConfig.self, from: d) {
+        check("TriggerMode + KeyCombo + clipboardCombo round-trip",
+              dec.hotkeyMode == .combo && dec.hotkeyCombo == hkCfg.hotkeyCombo && dec.clipboardCombo == hkCfg.clipboardCombo && dec.recentCopyFallback == false && dec.hotkeyDisplayName == "⌃⌥R")
+    } else { check("TriggerMode + KeyCombo + clipboardCombo round-trip", false) }
+
+    let langDetOk = SystemSpeechSession.detectBCP47Language(for: "今天天气真不错") == "zh-CN"
+        && SystemSpeechSession.detectBCP47Language(for: "Hello world, how are you today?") == "en-US"
+        && SystemSpeechSession.detectBCP47Language(for: "こんにちは、元気ですか？") == "ja-JP"
+        && SystemSpeechSession.detectBCP47Language(for: "안녕하세요 반갑습니다") == "ko-KR"
+        && SystemSpeechSession.detectBCP47Language(for: "Bonjour tout le monde") == "fr-FR"
+        && SystemSpeechSession.detectBCP47Language(for: "Hola amigo cómo estás") == "es-ES"
+        && SystemSpeechSession.detectBCP47Language(for: "Привет, как дела?") == "ru-RU"
+    check("offline system voice 10-language auto-detection", langDetOk)
+
+    let verOk = UpdateChecker.isNewer(remote: "1.2.0", current: "1.1.0")
+        && UpdateChecker.isNewer(remote: "v1.1.1", current: "1.1.0")
+        && !UpdateChecker.isNewer(remote: "1.1.0", current: "1.1.0")
+        && !UpdateChecker.isNewer(remote: "1.0.1", current: "1.1.0")
+    check("UpdateChecker semantic version comparison", verOk)
     return ok
 }
 
@@ -4229,10 +5575,14 @@ func smokeTest(renderDir: String?) -> Bool {
     testCfg.speed = 1.37
     testCfg.hotkeyMod = .shift
     testCfg.hotkeySide = .left
+    let savedSmokeLang = cfg.language
+    defer { cfg.language = savedSmokeLang }
+    cfg.language = .en
+    testCfg.language = .en
     if let data = try? JSONEncoder().encode(testCfg) { try? data.write(to: tmp) }
     if let loadedData = try? Data(contentsOf: tmp), var decoded = try? JSONDecoder().decode(AppConfig.self, from: loadedData) {
         if decoded.activeProfile == nil { decoded.selectedProfileId = "" }
-        check("smoke: temp config round-trip & fallback guard", decoded.selectedProfileId == "" && decoded.speed == 1.37 && decoded.hotkeyDisplayName == "左 Shift（⇧）")
+        check("smoke: temp config round-trip & fallback guard", decoded.selectedProfileId == "" && decoded.speed == 1.37 && decoded.language == .en && decoded.hotkeyDisplayName == "Left Shift (⇧)")
     } else {
         check("smoke: temp config round-trip & fallback guard", false)
     }
@@ -4275,7 +5625,7 @@ func smokeTest(renderDir: String?) -> Bool {
     pCtrl.toggle(from: hostBtn)
     let openHomeH = pCtrl.popover?.contentSize.height ?? 0
     pCtrl.setStateForTest(route: .more)
-    let subH = pCtrl.popover?.contentSize.height ?? 0
+    _ = pCtrl.popover?.contentSize.height
     pCtrl.popover?.performClose(nil)
     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     pCtrl.toggle(from: hostBtn)
@@ -4301,23 +5651,33 @@ func smokeTest(renderDir: String?) -> Bool {
     let expiredRoute = pCtrl.route
     let expiredDraftIsNil = (pCtrl.draft == nil)
 
-    // (c) Tall profile list caps popover height at 520 and enables scrolling
+    // (c) 8-profile Home expands fully without scroll; 24-profile Home caps at dynamic maxPopoverH with scroll
     pCtrl.popover?.performClose(nil)
     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-    cfg.profiles = (1...12).map { VoiceProfile(id: "p\($0)", name: "自定义\(AppConfig.chineseIndex($0))", provider: .cli, command: "echo ok") }
+    cfg.profiles = (1...8).map { VoiceProfile(id: "m\($0)", name: "Engine \($0)", provider: .cli, command: "echo ok") }
+    pCtrl.toggle(from: hostBtn)
+    let eightPopH = pCtrl.popover?.contentSize.height ?? 0
+    let eightRootH = pCtrl.rootHeight
+    let eightHasScroller = pCtrl.scrollView?.hasVerticalScroller ?? true
+
+    pCtrl.popover?.performClose(nil)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    cfg.profiles = (1...24).map { VoiceProfile(id: "p\($0)", name: "自定义\(AppConfig.chineseIndex($0))", provider: .cli, command: "echo ok") }
     pCtrl.toggle(from: hostBtn)
     let tallPopH = pCtrl.popover?.contentSize.height ?? 0
     let tallRootH = pCtrl.rootHeight
+    let tallCap = pCtrl.maxPopoverH
     let hasScroller = pCtrl.scrollView?.hasVerticalScroller ?? false
     pCtrl.popover?.performClose(nil)
     hostWin.orderOut(nil)
     cfg = savedForPopTest
 
-    check("smoke: NSPopover dismiss-reopen (\(Int(openHomeH)) -> \(Int(subH)) -> \(Int(reopenHomeH))) & 3-min memory & scroll cap (\(Int(tallPopH))/\(Int(tallRootH)))",
+    check("smoke: NSPopover dynamic sizing (8->\(Int(eightPopH)) no-scroll, 24->\(Int(tallPopH))/\(Int(tallRootH)) cap) & 3-min memory",
           openHomeH > 320 && abs(reopenHomeH - openHomeH) < 0.5 && reopenRoute == .home && reopenVisY == 0
           && restoredRoute == .profileEditor && restoredKey == "sk-draft-secret"
           && expiredRoute == .home && expiredDraftIsNil
-          && tallPopH == 520 && tallRootH > 520 && hasScroller)
+          && abs(eightPopH - eightRootH) < 1.0 && !eightHasScroller
+          && abs(tallPopH - tallCap) < 1.0 && tallRootH > tallCap && hasScroller)
     return ok
 }
 
