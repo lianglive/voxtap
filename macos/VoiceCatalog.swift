@@ -7,8 +7,8 @@ enum VolcVersion: String, CaseIterable {
     case v3 = "doubao-seed-tts-3.0"
     case v2 = "seed-tts-2.0"
 
-    var shortTitle: String { self == .v3 ? "豆包语音 3.0" : "豆包语音 2.0" }
-    var baseDefaultName: String { self == .v3 ? "豆包 3.0" : "豆包 2.0" }
+    var shortTitle: String { L(self == .v3 ? "Doubao 3.0" : "Doubao 2.0", self == .v3 ? "豆包语音 3.0" : "豆包语音 2.0") }
+    var baseDefaultName: String { L(self == .v3 ? "Doubao 3.0" : "Doubao 2.0", self == .v3 ? "豆包 3.0" : "豆包 2.0") }
     var defaultVoiceId: String {
         self == .v3 ? "multi_female_xiaohe_taiwan_v3_uranus_bigtts" : "zh_female_tianmeitaozi_uranus_bigtts"
     }
@@ -33,8 +33,13 @@ struct VoiceOption: Equatable {
     let category: String
     let tag: String
     var displayLabel: String {
-        let g = gender.isEmpty ? "" : " · \(gender)声"
-        let t = tag.isEmpty ? "" : "（\(tag)）"
+        if L10n.isChinese {
+            let g = gender.isEmpty ? "" : " · \(gender)声"
+            let t = tag.isEmpty ? "" : "（\(tag)）"
+            return "\(name)\(g)\(t)"
+        }
+        let g = gender.isEmpty ? "" : " · \(L10n.gender(gender))"
+        let t = tag.isEmpty ? "" : " (\(L10n.tag(tag)))"
         return "\(name)\(g)\(t)"
     }
 }
@@ -754,9 +759,9 @@ extension VoiceCatalog {
         if lower.contains("api.openai.com") {
             return (
                 models: [
-                    ("gpt-4o-mini-tts", "gpt-4o-mini-tts（新一代自然语音 · 推荐）"),
-                    ("tts-1", "tts-1（标准低延迟）"),
-                    ("tts-1-hd", "tts-1-hd（高清音质）"),
+                    ("gpt-4o-mini-tts", L("gpt-4o-mini-tts (Natural · Recommended)", "gpt-4o-mini-tts（新一代自然语音 · 推荐）")),
+                    ("tts-1", L("tts-1 (Standard low-latency)", "tts-1（标准低延迟）")),
+                    ("tts-1-hd", L("tts-1-hd (High definition)", "tts-1-hd（高清音质）")),
                 ],
                 voices: openAIVoices
             )
@@ -764,7 +769,7 @@ extension VoiceCatalog {
         if lower.contains("siliconflow.cn") {
             return (
                 models: [
-                    ("FunAudioLLM/CosyVoice2-0.5B", "FunAudioLLM/CosyVoice2-0.5B（推荐）"),
+                    ("FunAudioLLM/CosyVoice2-0.5B", L("FunAudioLLM/CosyVoice2-0.5B (Recommended)", "FunAudioLLM/CosyVoice2-0.5B（推荐）")),
                     ("fnlp/MOSS-TTSD-v0.5", "fnlp/MOSS-TTSD-v0.5"),
                 ],
                 voices: siliconFlowVoices
@@ -773,9 +778,9 @@ extension VoiceCatalog {
         if lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("::1") || lower.contains("192.168.") || lower.contains("10.") {
             return (
                 models: [
-                    ("kokoro", "kokoro（Kokoro-FastAPI 本地模型）"),
-                    ("tts-1", "tts-1（Edge-TTS / OpenedAI-Speech 通用）"),
-                    ("cosyvoice", "cosyvoice（本地 CosyVoice）"),
+                    ("kokoro", L("kokoro (Kokoro-FastAPI local)", "kokoro（Kokoro-FastAPI 本地模型）")),
+                    ("tts-1", L("tts-1 (Edge-TTS / OpenedAI-Speech)", "tts-1（Edge-TTS / OpenedAI-Speech 通用）")),
+                    ("cosyvoice", L("cosyvoice (Local CosyVoice)", "cosyvoice（本地 CosyVoice）")),
                 ],
                 voices: localOpenSourceVoices
             )
@@ -783,9 +788,9 @@ extension VoiceCatalog {
         // Third-party relay / aggregator: offer OpenAI + SiliconFlow + common voices together + auto-probe
         return (
             models: [
-                ("gpt-4o-mini-tts", "gpt-4o-mini-tts（OpenAI 中转常用）"),
-                ("tts-1", "tts-1（通用兼容模型名）"),
-                ("tts-1-hd", "tts-1-hd（OpenAI HD）"),
+                ("gpt-4o-mini-tts", L("gpt-4o-mini-tts (Common OpenAI relay)", "gpt-4o-mini-tts（OpenAI 中转常用）")),
+                ("tts-1", L("tts-1 (Universal compatible)", "tts-1（通用兼容模型名）")),
+                ("tts-1-hd", L("tts-1-hd (OpenAI HD)", "tts-1-hd（OpenAI HD）")),
                 ("FunAudioLLM/CosyVoice2-0.5B", "FunAudioLLM/CosyVoice2-0.5B"),
             ],
             voices: openAIVoices + siliconFlowVoices + localOpenSourceVoices
@@ -802,15 +807,16 @@ extension VoiceCatalog {
         let chunkSize = 36
         for cat in order {
             guard let list = byCat[cat], !list.isEmpty else { continue }
+            let catTitle = L10n.category(cat)
             if list.count <= chunkSize {
-                let sub = NSMenu(title: cat)
+                let sub = NSMenu(title: catTitle)
                 var hasCurrent = false
                 for opt in list {
                     let isCur = (opt.id == currentId)
                     if isCur { hasCurrent = true }
                     sub.addItem(.actionItem(title: opt.displayLabel, checked: isCur) { onSelect(opt) })
                 }
-                let parent = NSMenuItem(title: "\(cat)（\(list.count)）", action: nil, keyEquivalent: "")
+                let parent = NSMenuItem(title: L("\(catTitle) (\(list.count))", "\(catTitle)（\(list.count)）"), action: nil, keyEquivalent: "")
                 parent.state = hasCurrent ? .on : .off
                 parent.submenu = sub
                 menu.addItem(parent)
@@ -819,7 +825,7 @@ extension VoiceCatalog {
                 while start < list.count {
                     let end = min(start + chunkSize, list.count)
                     let slice = list[start..<end]
-                    let subTitle = "\(cat) \(start + 1)–\(end)"
+                    let subTitle = "\(catTitle) \(start + 1)–\(end)"
                     let sub = NSMenu(title: subTitle)
                     var hasCurrent = false
                     for opt in slice {
@@ -849,7 +855,7 @@ extension VoiceCatalog {
         let cur = currentId.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if !discovered.isEmpty {
-            let hdr = NSMenuItem(title: "当前平台探测到的音色（\(discovered.count)）", action: nil, keyEquivalent: "")
+            let hdr = NSMenuItem(title: Lfmt("Discovered Voices ({0})", "当前平台探测到的音色（{0}）", ["\(discovered.count)"]), action: nil, keyEquivalent: "")
             hdr.isEnabled = false
             menu.addItem(hdr)
             if discovered.count <= 28 {
@@ -866,7 +872,7 @@ extension VoiceCatalog {
             let byId = Dictionary(uniqueKeysWithValues: allVoices.map { ($0.id, $0) })
             let featured = featuredIds.compactMap { byId[$0] }
             if !featured.isEmpty {
-                let hdr = NSMenuItem(title: "常用推荐（男女声）", action: nil, keyEquivalent: "")
+                let hdr = NSMenuItem(title: L("Recommended Voices", "常用推荐（男女声）"), action: nil, keyEquivalent: "")
                 hdr.isEnabled = false
                 menu.addItem(hdr)
                 for opt in featured {
@@ -877,7 +883,7 @@ extension VoiceCatalog {
         }
 
         if !allVoices.isEmpty {
-            let hdr = NSMenuItem(title: "全部音色分类（共 \(allVoices.count) 款）", action: nil, keyEquivalent: "")
+            let hdr = NSMenuItem(title: Lfmt("All Voice Categories ({0} total)", "全部音色分类（共 {0} 款）", ["\(allVoices.count)"]), action: nil, keyEquivalent: "")
             hdr.isEnabled = false
             menu.addItem(hdr)
             appendGroupedSubmenus(into: menu, voices: allVoices, currentId: isManualActive ? "" : cur, onSelect: onSelect)
@@ -893,11 +899,12 @@ extension VoiceCatalog {
     static func buildModelMenu(presets: [(id: String, label: String)],
                                discovered: [String] = [],
                                currentModel: String,
+                               sectionTitle: String? = nil,
                                onSelect: @escaping (String) -> Void) -> NSMenu {
         let menu = NSMenu()
         let cur = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !discovered.isEmpty {
-            let hdr = NSMenuItem(title: "当前接口探测到的模型（\(discovered.count)）", action: nil, keyEquivalent: "")
+            let hdr = NSMenuItem(title: Lfmt("Discovered Models ({0})", "当前接口探测到的模型（{0}）", ["\(discovered.count)"]), action: nil, keyEquivalent: "")
             hdr.isEnabled = false
             menu.addItem(hdr)
             for m in discovered.prefix(35) {
@@ -905,7 +912,7 @@ extension VoiceCatalog {
             }
             menu.addItem(.separator())
         }
-        let hdr = NSMenuItem(title: "常用语音模型", action: nil, keyEquivalent: "")
+        let hdr = NSMenuItem(title: sectionTitle ?? L("Recommended Models", "常用语音模型"), action: nil, keyEquivalent: "")
         hdr.isEnabled = false
         menu.addItem(hdr)
         for p in presets {
@@ -1063,7 +1070,7 @@ enum VoiceAutoProbe {
 enum MiniMaxRegion: String, CaseIterable {
     case cn = "https://api.minimaxi.com/v1/t2a_v2"
     case global = "https://api.minimax.io/v1/t2a_v2"
-    var shortTitle: String { self == .cn ? "国内站 minimaxi" : "国际站 minimax.io" }
+    var shortTitle: String { L(self == .cn ? "CN · minimaxi" : "Global · .io", self == .cn ? "国内站 minimaxi" : "国际站 minimax.io") }
     var portalURL: URL {
         self == .cn
             ? URL(string: "https://platform.minimaxi.com/user-center/basic-information/interface-key")!
@@ -1420,14 +1427,16 @@ extension VoiceCatalog {
         "Chinese (Mandarin)_Radio_Host",
     ]
 
-    static let minimaxModels: [(id: String, label: String)] = [
-        ("speech-2.8-hd", "speech-2.8-hd（旗舰高表现力 · 推荐）"),
-        ("speech-2.8-turbo", "speech-2.8-turbo（旗舰极速低延迟）"),
-        ("speech-2.6-hd", "speech-2.6-hd（高清自然）"),
-        ("speech-2.6-turbo", "speech-2.6-turbo（极速低延迟）"),
-        ("speech-02-hd", "speech-02-hd（经典高稳 HD）"),
-        ("speech-02-turbo", "speech-02-turbo（经典 Turbo）"),
-    ]
+    static var minimaxModels: [(id: String, label: String)] {
+        [
+            ("speech-2.8-hd", L("speech-2.8-hd (Flagship HD · Recommended)", "speech-2.8-hd（旗舰高表现力 · 推荐）")),
+            ("speech-2.8-turbo", L("speech-2.8-turbo (Flagship Turbo · Fast)", "speech-2.8-turbo（旗舰极速低延迟）")),
+            ("speech-2.6-hd", L("speech-2.6-hd (HD Natural)", "speech-2.6-hd（高清自然）")),
+            ("speech-2.6-turbo", L("speech-2.6-turbo (Turbo Low-Latency)", "speech-2.6-turbo（极速低延迟）")),
+            ("speech-02-hd", L("speech-02-hd (Classic HD)", "speech-02-hd（经典高稳 HD）")),
+            ("speech-02-turbo", L("speech-02-turbo (Classic Turbo)", "speech-02-turbo（经典 Turbo）")),
+        ]
+    }
 
     static func findMiniMaxVoice(id: String) -> VoiceOption? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
