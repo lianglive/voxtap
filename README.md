@@ -1,92 +1,99 @@
 # VoxTap
 
-**Select any text → tap a modifier key → instant streaming read-aloud.**
+**Select any text → tap once → instant streaming read-aloud. Tap again to stop.**
 
-A tiny (< 1 MB), zero-dependency, MIT-licensed native macOS menu-bar reader built in pure Swift + CoreAudio. Bring your own API key — including **xAI Grok TTS**, **OpenAI**, **Google Gemini**, **MiniMax**, **Volcengine Doubao**, local TTS servers, or macOS offline voices.
+An ultra-light (< 1 MB), zero-dependency, MIT-licensed native desktop reader for **macOS** (pure Swift + CoreAudio) and **Windows** (pure Win32 C++ + WaveOut). Bring your own API key — including **xAI Grok TTS**, **OpenAI**, **Google Gemini 3.8**, **MiniMax Speech**, **Volcengine Doubao 3.0 / 2.0**, local TTS servers — or run completely offline with system voices.
 
-> [中文说明 ↓](#中文说明) · [Live Website](https://lianglive.com/voxtap/) · [Latest Release](https://github.com/lianglive/voxtap/releases/latest)
+> [中文说明 ↓](#中文说明) · [Official Website](https://lianglive.com/voxtap/) · [Latest Release (v1.1.0)](https://github.com/lianglive/voxtap/releases/latest)
 
 ---
 
 ## Highlights
 
-- **Zero friction**: Highlight text in any app, tap your trigger modifier key once (default: `Control`, configurable to `Control` / `Option` / `Shift` / `Command`, left / right / both), and hear it stream immediately. Tap again to stop.
-- **Native & ultra-light**: Pure Swift + CoreAudio `AudioQueue` (TimePitch). Zero Electron, zero third-party dependencies, **< 1 MB** universal binary (`Apple Silicon` + `Intel`).
-- **Real-time speed control**: Smooth `1.00× – 2.00×` playback rate (`0.01` step) with pitch preservation — adjust mid-sentence without restarting.
-- **6-in-1 Streaming Engine Hub**:
-  - **Grok (xAI) TTS** — Official `POST https://api.x.ai/v1/tts` streaming 24kHz PCM, built-in voices (`Eve`, `Ara`, `Rex`, `Sal`, `Leo`), auto language detection (`auto` / `zh` / `en` / `ja` / `ko`), plus custom voice IDs.
-  - **OpenAI-Compatible** — OpenAI (`gpt-4o-mini-tts`, `tts-1`), SiliconFlow, or local servers (`Kokoro` / `Edge-TTS` on `127.0.0.1`), with one-click **`↻ Probe`** auto-discovery (`/v1/audio/voices`, `/v1/models`).
-  - **Google Gemini TTS** — Streaming `gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts` over `/v1beta/interactions` (30 official voices, warm HTTP/2 pool & jitter cushion).
-  - **Volcengine Doubao Speech** — Dedicated `3.0` (`doubao-seed-tts-3.0`, 69 voices) & `2.0` (`seed-tts-2.0`, 473 voices) protocols.
-  - **MiniMax Speech** — `speech-2.8-hd` / `turbo` on both global (`minimax.io`) and CN (`minimaxi.com`) endpoints (327 official voices).
+- **macOS & Windows Native (< 1 MB)**: Zero Electron, zero third-party packages, zero telemetry.
+  - **macOS (`macos/`)**: Pure Swift + CoreAudio `AudioQueue` TimePitch, universal binary (`Apple Silicon` + `Intel`), macOS 13+.
+  - **Windows (`windows/`)**: Pure Win32 C++17 + `WinHTTP` + `WaveOut` with built-in WSOLA pitch-preserving time-stretcher, portable single `VoxTap.exe` (`x64`), Windows 10/11.
+- **Unified Trigger Key & Clipboard Relay**: Click one shortcut box to bind a single modifier tap (`Control` / `Option|Alt` / `Shift` / `Command|Win`, left / right / both), `F1–F19`, or any custom combo with built-in conflict detection. Includes 8-second `⌘C` / `Ctrl+C` fresh clipboard relay and optional Clipboard Shortcut for terminals and unselectable apps.
+- **Studio Emerald UI & Live Speed Control**: Smooth `1.00× – 2.00×` playback (`0.01` precision) with pitch preservation — adjust mid-sentence without restarting. Dynamic auto-sizing popover/flyout and interactive speed slider.
+- **10 Built-in UI Languages (`Follow System` default)**: English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português, and Русский.
+- **7-in-1 Voice Engine Hub**:
+  - **Grok (xAI) TTS** — Official `POST https://api.x.ai/v1/tts` 24kHz PCM streaming (`Eve`, `Ara`, `Rex`, `Sal`, `Leo`, auto language detection, custom voice IDs).
+  - **OpenAI-Compatible** — OpenAI (`gpt-4o-mini-tts`, `tts-1`), SiliconFlow, or localhost (`Kokoro` / `Edge-TTS` on `127.0.0.1`), with **`↻ Probe`** auto-discovery (`/v1/audio/voices`, `/v1/models`).
+  - **Google Gemini TTS** — Streaming `gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts` over `/v1beta/interactions` (30 official voices, warm HTTP/2 pool, sleep-aware zero-idle-traffic).
+  - **Volcengine Doubao Speech** — Dedicated `3.0` (`doubao-seed-tts-3.0`, 69 voices) & `2.0` (`seed-tts-2.0`, 473 voices) streaming protocols.
+  - **MiniMax Speech** — `speech-2.8-hd` / `turbo` on both Global (`minimax.io`) and CN (`minimaxi.com`) endpoints (327 official voices).
   - **Custom Local Command Pipe** — Pipe UTF-8 `stdin` → 24kHz 16-bit mono PCM/WAV `stdout` for any local model.
-  - **macOS System Voices** — Free, offline, works out of the box with zero configuration.
-- **Smart audio & clipboard hygiene**: Strips URLs and numeric citations `[1, 2]`, trims silence with 5ms anti-click fades, restores your exact clipboard (marked transient so clipboard managers stay clean), and bounds memory with 10-second prefetch backpressure.
+  - **Offline System Voices** — Free, zero-setup macOS `AVSpeechSynthesizer` (10-language auto-detect) and Windows `SAPI` voices.
 
-## Download & Install (macOS 13+)
+## Download & Install
 
-1. Download **`VoxTap-macOS-v1.0.1.zip`** from [GitHub Releases](https://github.com/lianglive/voxtap/releases/latest) (Universal binary: Apple Silicon & Intel).
+### macOS (13+, Apple Silicon & Intel)
+1. Download **`VoxTap-macOS-v1.1.0.zip`** from [GitHub Releases](https://github.com/lianglive/voxtap/releases/latest).
 2. Unzip and drag `VoxTap.app` into `/Applications`.
 3. **First launch** (ad-hoc signed, not Apple-notarized yet): **Right-click → Open**, or run:
    ```bash
    xattr -dr com.apple.quarantine /Applications/VoxTap.app
    ```
-4. Grant **Accessibility** permission in **System Settings → Privacy & Security → Accessibility** so VoxTap can detect your modifier key tap and read selected text.
+4. Grant **Accessibility** permission in **System Settings → Privacy & Security → Accessibility**.
+
+### Windows (10 / 11, 64-bit)
+1. Download **`VoxTap-Windows-v1.1.0.zip`** from [GitHub Releases](https://github.com/lianglive/voxtap/releases/latest).
+2. Extract `VoxTap.exe` anywhere and double-click to run (single portable `.exe`, no installer required).
+3. If SmartScreen prompts for an unsigned open-source binary, click **More info → Run anyway**.
 
 ## Build from Source
 
+### macOS
 Requires macOS 13+ and Xcode Command Line Tools (`xcode-select --install`):
-
 ```bash
 git clone https://github.com/lianglive/voxtap.git
 cd voxtap/macos
-bash build.sh          # Builds universal VoxTap.app (arm64 + x86_64)
+bash build.sh           # Builds universal VoxTap.app (arm64 + x86_64)
 bash build.sh --install # Builds and installs to /Applications
+./VoxTap.app/Contents/MacOS/VoxTap --smoketest
 ```
 
-Run the built-in self-test suite:
-
+### Windows
+Requires MinGW-w64 (`g++`), Zig (`zig c++`), or MSVC Build Tools (`cl.exe`):
+```bat
+cd voxtap\windows
+build.bat
+```
+Cross-compile from macOS/Linux with Zig:
 ```bash
-./VoxTap.app/Contents/MacOS/VoxTap --smoketest
+cd voxtap/windows
+bash build_cross.sh
 ```
 
 ## Privacy & Security
 
-- **100% local config**: All API keys are stored strictly on your machine at `~/Library/Application Support/VoxTap/config.json` with `0600` permissions.
-- **Direct-to-provider**: Selected text is sent directly from your Mac to the TTS provider you choose — never through any relay or telemetry server.
+- **100% local config**: All API keys stay strictly on your machine (`~/Library/Application Support/VoxTap/config.json` with `0600` permissions on macOS; `%APPDATA%\VoxTap\config.json` on Windows).
+- **Direct-to-provider**: Selected text streams directly from your computer to the provider you choose — never through any relay or telemetry server.
 
 ## Roadmap
 
-- [x] **macOS v1.0** — CoreAudio streaming engine, 6-in-1 providers including **xAI Grok TTS** (`/v1/tts`), universal binary.
-- [ ] **xAI Grok Voice Enhancements** — Real-time WebSocket streaming (`wss://api.x.ai/v1/tts`), automatic custom-voice sync (`GET /v1/tts/voices`), and inline expressive speech tags.
-- [ ] **Bilingual App UI** — In-app English / Chinese language switch.
-- [ ] **Windows Native App** — Lightweight native Windows port with full engine & UX parity.
+- [x] **macOS v1.1** — Studio Emerald theme & icon, unified shortcut recorder with conflict guard, 10-language `Follow System` UI, interactive `0.01×` speed slider, Terminal & clipboard relay, sleep-aware connection pool.
+- [x] **Windows v1.1** — Native `< 1 MB` Win32 C++ port (`VoxTap.exe`) with WSOLA live speed control, 7 engines, 10 languages, and tray flyout.
+- [ ] **xAI Grok WebSocket Streaming** — Real-time bidirectional `wss://api.x.ai/v1/tts` and automatic custom-voice sync.
 
 ---
 
 ## 中文说明
 
-**选中文字 → 轻点修饰键 → 立刻流式朗读。**
+**选中文字 → 轻点一下 → 立刻流式朗读，再点一下立即停止。**
 
-极小（< 1 MB）、零第三方依赖、MIT 开源的 macOS 原生菜单栏朗读工具（Apple 芯片 / Intel 通用，要求 macOS 13+）。
+极小（安装包均不到 1 MB）、零第三方依赖、MIT 开源的原生桌面划词朗读工具，同时支持 **macOS**（纯 Swift + CoreAudio，Apple 芯片 / Intel 通用）与 **Windows**（纯 Win32 C++ + WaveOut，单文件绿色版）。
 
 ### 核心特性
-- **选中即读**：任意应用选中文字，轻点一次修饰键（默认 `Control`，可自定义左右键位）立刻流式朗读，再点一次立即停止。
-- **6 合 1 语音引擎**：
-  - **Grok (xAI) 语音**：官方 `/v1/tts` 流式 24kHz PCM，内置 `Eve / Ara / Rex / Sal / Leo` 音色，自动识别中英多语，支持自定义音色 ID。
-  - **OpenAI 兼容接口**：OpenAI、硅基流动、本机 `127.0.0.1`（Kokoro / Edge-TTS），支持「↻ 探测」自动拉取音色与模型。
-  - **Google Gemini 语音**：支持 `gemini-3.8-flash-lite-tts` 流式朗读，内置 30 款官方男女声。
-  - **火山引擎 · 豆包语音**：独立支持 3.0（69 款音色）与 2.0（473 款音色）。
-  - **海螺语音 MiniMax**：支持国内站与国际站，内置 327 款官方音色。
-  - **自定义本地命令管道** & **macOS 系统语音（免费离线）**。
-- **实时变速**：`1.00× – 2.00×` 0.01 步进实时变速不跑调。
-- **隐私安全**：API Key 仅保存于本机 `~/Library/Application Support/VoxTap/config.json`（权限 `0600`），不经过任何第三方中转。
+- **统一快捷键 + 终端接力**：顶部统一快捷键输入框，支持单击修饰键（默认 `Control`）、`F1–F19` 或组合快捷键，内置系统冲突检测；支持复制后 8 秒内按键直接朗读，解决终端与不可划词界面问题。
+- **实时变速不跑调**：`1.00× – 2.00×` 0.01 精度实时变速，朗读中途拖动滑块即刻生效。
+- **10 国语言跟随系统**：默认跟随系统语言，内置简/繁中文、英、日、韩、西、法、德、葡、俄 10 种界面语言。
+- **7 合 1 语音引擎**：Grok (xAI)、OpenAI 兼容/硅基流动/本机 `127.0.0.1`（支持「↻ 探测」）、Google Gemini 3.8（30 款音色）、火山引擎豆包 3.0 & 2.0（542 款音色）、海螺 MiniMax（327 款音色）、自定义本地命令管道、以及免费离线系统语音。
+- **隐私安全**：所有密钥仅保存于本机配置文件，文字直连官方或本地接口，无中转、无追踪。
 
 ### 安装步骤
-1. 前往 [Releases](https://github.com/lianglive/voxtap/releases/latest) 下载 `VoxTap-macOS-v1.0.1.zip`，解压后把 `VoxTap.app` 拖入「应用程序」。
-2. 因未做苹果公证，首次打开请 **右键 → 打开**，或在终端执行：
-   `xattr -dr com.apple.quarantine /Applications/VoxTap.app`
-3. 在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 VoxTap。
+- **macOS**：前往 [Releases](https://github.com/lianglive/voxtap/releases/latest) 下载 `VoxTap-macOS-v1.1.0.zip`，拖入「应用程序」；首次打开请 **右键 → 打开**（或执行 `xattr -dr com.apple.quarantine /Applications/VoxTap.app`），并在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 VoxTap。
+- **Windows**：前往 [Releases](https://github.com/lianglive/voxtap/releases/latest) 下载 `VoxTap-Windows-v1.1.0.zip`，解压出 `VoxTap.exe` 双击即可使用（绿色免安装）。
 
 ---
 
