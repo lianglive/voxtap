@@ -22,6 +22,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #ifndef VOXTAP_CORE_TEST
@@ -39,7 +40,7 @@
 
 namespace voxtap {
 
-static constexpr const char* kAppVersion = "1.1.0";
+static constexpr const char* kAppVersion = "1.2.0";
 
 // MARK: - String & Codec Utilities
 
@@ -266,9 +267,16 @@ struct VoiceProfile {
     Provider provider = Provider::OpenAI;
     std::string url = "https://api.openai.com/v1/audio/speech";
     std::string apiKey;
+    std::string appId;
     std::string model = "gpt-4o-mini-tts";
     std::string voice = "coral";
     std::string command;
+
+    std::string effectiveCLIVoice() const {
+        if (provider != Provider::CLI) return "";
+        std::string v = trim(voice);
+        return (v == "coral") ? "" : v;
+    }
 
     bool isReady() const {
         auto ok = [](const std::string& s) { return !trim(s).empty(); };
@@ -322,6 +330,35 @@ struct AppConfig {
         return nullptr;
     }
 
+    std::string nextDefaultName(Provider p, bool volcV2, bool isZh) const {
+        std::string base;
+        switch (p) {
+            case Provider::OpenAI:     base = isZh ? "OpenAI \xE8\xAF\xAD\xE9\x9F\xB3" : "OpenAI Voice"; break;
+            case Provider::XAI:        base = isZh ? "Grok \xE8\xAF\xAD\xE9\x9F\xB3" : "Grok Voice"; break;
+            case Provider::Volcengine: base = volcV2 ? (isZh ? "\xE8\xB1\x86\xE5\x8C\x85 2.0" : "Doubao 2.0")
+                                                     : (isZh ? "\xE8\xB1\x86\xE5\x8C\x85 3.0" : "Doubao 3.0"); break;
+            case Provider::MiniMax:    base = isZh ? "\xE6\xB5\xB7\xE8\x9E\xBA\xE8\xAF\xAD\xE9\x9F\xB3" : "MiniMax Voice"; break;
+            case Provider::Gemini:     base = isZh ? "Gemini \xE8\xAF\xAD\xE9\x9F\xB3" : "Gemini Voice"; break;
+            case Provider::CLI:        base = isZh ? "\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89" : "Custom"; break;
+        }
+        auto used = [&](const std::string& n) {
+            for (const auto& vp : profiles) if (vp.name == n) return true;
+            return false;
+        };
+        if (p == Provider::CLI) {
+            for (int i = 1; i < 100; ++i) {
+                std::string cand = base + " " + std::to_string(i);
+                if (!used(cand)) return cand;
+            }
+        }
+        if (!used(base)) return base;
+        for (int i = 2; i < 100; ++i) {
+            std::string cand = base + " " + std::to_string(i);
+            if (!used(cand)) return cand;
+        }
+        return base;
+    }
+
     std::string toJson() const {
         std::ostringstream o;
         o << "{\n";
@@ -348,6 +385,7 @@ struct AppConfig {
               << "\",\"provider\":\"" << providerToStr(p.provider)
               << "\",\"url\":\"" << jsonEscape(p.url)
               << "\",\"apiKey\":\"" << jsonEscape(p.apiKey)
+              << "\",\"appId\":\"" << jsonEscape(p.appId)
               << "\",\"model\":\"" << jsonEscape(p.model)
               << "\",\"voice\":\"" << jsonEscape(p.voice)
               << "\",\"command\":\"" << jsonEscape(p.command) << "\"}"
@@ -404,6 +442,7 @@ struct AppConfig {
                         if (extractJsonString(obj, "provider", pv)) vp.provider = providerFromStr(pv);
                         extractJsonString(obj, "url", vp.url);
                         extractJsonString(obj, "apiKey", vp.apiKey);
+                        extractJsonString(obj, "appId", vp.appId);
                         extractJsonString(obj, "model", vp.model);
                         extractJsonString(obj, "voice", vp.voice);
                         extractJsonString(obj, "command", vp.command);
@@ -755,6 +794,245 @@ static inline bool parseGeminiLine(const std::string& line, std::vector<uint8_t>
     return true;
 }
 
+// MARK: - Semantic Version Comparison & CLI / OpenAI Voice Auto-Probe Parsers
+
+static inline bool isVersionNewer(const std::string& remote, const std::string& current) {
+    auto parseParts = [](const std::string& s) {
+        std::vector<int> out;
+        std::string t = trim(s);
+        if (!t.empty() && (t[0] == 'v' || t[0] == 'V')) t.erase(0, 1);
+        size_t i = 0;
+        while (i < t.size()) {
+            size_t j = t.find('.', i);
+            std::string seg = (j == std::string::npos) ? t.substr(i) : t.substr(i, j - i);
+            int val = 0;
+            for (char ch : seg) {
+                if (ch >= '0' && ch <= '9') val = val * 10 + (ch - '0');
+                else break;
+            }
+            out.push_back(val);
+            if (j == std::string::npos) break;
+            i = j + 1;
+        }
+        while (out.size() < 3) out.push_back(0);
+        return out;
+    };
+    auto r = parseParts(remote), c = parseParts(current);
+    size_t n = std::max(r.size(), c.size());
+    for (size_t i = 0; i < n; ++i) {
+        int rv = (i < r.size()) ? r[i] : 0;
+        int cv = (i < c.size()) ? c[i] : 0;
+        if (rv != cv) return rv > cv;
+    }
+    return false;
+}
+
+struct DiscoveredVoice {
+    std::string id;
+    std::string name;
+    std::string gender;
+    std::string category;
+    std::string tag;
+};
+
+struct CliVoiceCatalog {
+    std::string defaultVoice;
+    std::vector<std::string> featured;
+    std::vector<DiscoveredVoice> voices;
+};
+
+static inline std::string extractDirectCliExecutable(const std::string& rawCmd) {
+    std::string s = trim(rawCmd);
+    if (s.empty()) return "";
+    const char* bad = "|&;><`$%\n\r";
+    if (s.find_first_of(bad) != std::string::npos) return "";
+    std::string exe;
+    size_t pos = 0;
+    if (s[0] == '"') {
+        size_t endq = s.find('"', 1);
+        if (endq == std::string::npos || endq == 1) return "";
+        exe = s.substr(1, endq - 1);
+        pos = endq + 1;
+    } else {
+        while (pos < s.size() && !std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+        exe = s.substr(0, pos);
+    }
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+    if (pos < s.size() && s[pos] != '-') return "";
+    return trim(exe);
+}
+
+static inline size_t findMatchingBracket(const std::string& s, size_t openPos, char openCh, char closeCh) {
+    if (openPos >= s.size() || s[openPos] != openCh) return std::string::npos;
+    int depth = 0;
+    bool inStr = false;
+    for (size_t i = openPos; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '\\' && inStr) { ++i; continue; }
+        if (c == '"') inStr = !inStr;
+        else if (!inStr) {
+            if (c == openCh) ++depth;
+            else if (c == closeCh && --depth == 0) return i;
+        }
+    }
+    return std::string::npos;
+}
+
+static inline bool readJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
+    if (pos >= s.size() || s[pos] != '"') return false;
+    ++pos;
+    std::string res;
+    while (pos < s.size()) {
+        char c = s[pos++];
+        if (c == '"') { out = res; return true; }
+        if (c == '\\' && pos < s.size()) {
+            char e = s[pos++];
+            switch (e) {
+                case '"':  res.push_back('"'); break;
+                case '\\': res.push_back('\\'); break;
+                case '/':  res.push_back('/'); break;
+                case 'b':  res.push_back('\b'); break;
+                case 'f':  res.push_back('\f'); break;
+                case 'n':  res.push_back('\n'); break;
+                case 'r':  res.push_back('\r'); break;
+                case 't':  res.push_back('\t'); break;
+                case 'u':
+                    if (pos + 4 <= s.size()) {
+                        uint32_t cp = std::strtoul(s.substr(pos, 4).c_str(), nullptr, 16);
+                        pos += 4;
+                        appendUTF8(res, cp);
+                    }
+                    break;
+                default: res.push_back(e); break;
+            }
+        } else {
+            res.push_back(c);
+        }
+    }
+    return false;
+}
+
+static inline std::vector<std::string> parseJsonStringArray(const std::string& s, size_t openBr, size_t closeBr) {
+    std::vector<std::string> out;
+    size_t i = openBr + 1;
+    while (i < closeBr) {
+        while (i < closeBr && (std::isspace(static_cast<unsigned char>(s[i])) || s[i] == ',')) ++i;
+        if (i < closeBr && s[i] == '"') {
+            std::string val;
+            if (readJsonStringAt(s, i, val)) out.push_back(val);
+            else break;
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
+static inline CliVoiceCatalog parseCliVoicesJson(const std::string& raw) {
+    CliVoiceCatalog cat;
+    std::string s = trim(raw);
+    if (s.empty()) return cat;
+
+    size_t arrOpen = std::string::npos;
+    size_t arrClose = std::string::npos;
+    if (s[0] == '[') {
+        arrOpen = 0;
+        arrClose = findMatchingBracket(s, 0, '[', ']');
+    } else if (s[0] == '{') {
+        extractJsonString(s, "default_voice", cat.defaultVoice);
+        size_t fp = s.find("\"featured\"");
+        if (fp != std::string::npos) {
+            size_t fo = s.find('[', fp);
+            size_t fc = (fo != std::string::npos) ? findMatchingBracket(s, fo, '[', ']') : std::string::npos;
+            if (fo != std::string::npos && fc != std::string::npos) {
+                cat.featured = parseJsonStringArray(s, fo, fc);
+            }
+        }
+        size_t vp = s.find("\"voices\"");
+        if (vp == std::string::npos) vp = s.find("\"data\"");
+        if (vp != std::string::npos) {
+            arrOpen = s.find('[', vp);
+            if (arrOpen != std::string::npos) arrClose = findMatchingBracket(s, arrOpen, '[', ']');
+        }
+    }
+    if (arrOpen == std::string::npos || arrClose == std::string::npos) return cat;
+
+    std::unordered_set<std::string> seen;
+    size_t i = arrOpen + 1;
+    while (i < arrClose) {
+        while (i < arrClose && (std::isspace(static_cast<unsigned char>(s[i])) || s[i] == ',')) ++i;
+        if (i >= arrClose) break;
+        if (s[i] == '"') {
+            std::string id;
+            if (!readJsonStringAt(s, i, id)) break;
+            id = trim(id);
+            if (!id.empty() && seen.insert(id).second) {
+                std::string g;
+                std::string lo = toLower(id);
+                if (lo.rfind("zf_", 0) == 0 || lo.rfind("af_", 0) == 0 || lo.find("female") != std::string::npos) g = "\xE5\xA5\xB3";
+                else if (lo.rfind("zm_", 0) == 0 || lo.rfind("am_", 0) == 0 || lo.find("male") != std::string::npos) g = "\xE7\x94\xB7";
+                cat.voices.push_back({id, id, g, "", ""});
+            }
+        } else if (s[i] == '{') {
+            size_t endObj = findMatchingBracket(s, i, '{', '}');
+            if (endObj == std::string::npos || endObj > arrClose) break;
+            std::string obj = s.substr(i, endObj - i + 1);
+            std::string id, name, gender, category, tag;
+            if (!extractJsonString(obj, "id", id) || trim(id).empty()) extractJsonString(obj, "style_id", id);
+            id = trim(id);
+            if (!id.empty() && seen.insert(id).second) {
+                extractJsonString(obj, "name", name);
+                extractJsonString(obj, "gender", gender);
+                extractJsonString(obj, "category", category);
+                extractJsonString(obj, "tag", tag);
+                if (trim(name).empty()) name = id;
+                cat.voices.push_back({id, trim(name), trim(gender), trim(category), trim(tag)});
+            }
+            i = endObj + 1;
+        } else {
+            ++i;
+        }
+    }
+    return cat;
+}
+
+static inline std::vector<std::string> parseModelsJson(const std::string& raw) {
+    std::vector<std::string> all, tts;
+    size_t dp = raw.find("\"data\"");
+    size_t openBr = (dp != std::string::npos) ? raw.find('[', dp) : raw.find('[');
+    if (openBr == std::string::npos) return {};
+    size_t closeBr = findMatchingBracket(raw, openBr, '[', ']');
+    if (closeBr == std::string::npos) return {};
+    std::unordered_set<std::string> seen;
+    size_t i = openBr + 1;
+    while (i < closeBr) {
+        while (i < closeBr && (std::isspace(static_cast<unsigned char>(raw[i])) || raw[i] == ',')) ++i;
+        if (i >= closeBr) break;
+        if (raw[i] == '{') {
+            size_t eo = findMatchingBracket(raw, i, '{', '}');
+            if (eo == std::string::npos || eo > closeBr) break;
+            std::string id;
+            if (extractJsonString(raw.substr(i, eo - i + 1), "id", id)) {
+                id = trim(id);
+                if (!id.empty() && seen.insert(id).second) {
+                    all.push_back(id);
+                    std::string lo = toLower(id);
+                    if (lo.find("tts") != std::string::npos || lo.find("speech") != std::string::npos ||
+                        lo.find("audio") != std::string::npos || lo.find("kokoro") != std::string::npos ||
+                        lo.find("cosy") != std::string::npos || lo.find("fish") != std::string::npos) {
+                        tts.push_back(id);
+                    }
+                }
+            }
+            i = eo + 1;
+        } else {
+            ++i;
+        }
+    }
+    if (!tts.empty()) return tts;
+    return all.size() <= 20 ? all : std::vector<std::string>{};
+}
+
 // MARK: - Portable Core Self-Test Suite
 
 static inline int runCoreSelfTests() {
@@ -839,6 +1117,47 @@ static inline int runCoreSelfTests() {
           resolveLocaleName("de-DE") == AppLang::De &&
           resolveLocaleName("ru-RU") == AppLang::Ru &&
           resolveLocaleName("sw-KE") == AppLang::En);
+
+    // Semantic version comparison
+    check("isVersionNewer semantic version comparison",
+          isVersionNewer("v1.3.0", "1.2.0") &&
+          isVersionNewer("1.2.1", "1.2.0") &&
+          !isVersionNewer("1.2.0", "1.2.0") &&
+          !isVersionNewer("1.1.9", "1.2.0"));
+
+    // CLI executable guard + voice discovery JSON + models JSON + CLI voice/appId round-trip
+    bool cliExecOk = (extractDirectCliExecutable(R"(C:\tools\tts.exe)") == R"(C:\tools\tts.exe)") &&
+                     (extractDirectCliExecutable(R"("C:\Program Files\MyTTS\tts.exe" --fast)") == R"(C:\Program Files\MyTTS\tts.exe)") &&
+                     extractDirectCliExecutable("echo hi | more").empty() &&
+                     extractDirectCliExecutable("say.exe hello").empty() &&
+                     extractDirectCliExecutable("foo && bar").empty();
+    CliVoiceCatalog cliCat = parseCliVoicesJson(
+        R"({"default_voice":"auto","featured":["auto","v1"],"voices":[{"id":"auto","name":"Follow Client","category":"Sync"},{"style_id":"v1","name":"Sunny","gender":"Female","category":"Female","tag":"Youth"},{"id":"v1","name":"Dup"}]})");
+    CliVoiceCatalog oaiCat = parseCliVoicesJson(R"({"voices":["zf_xiaobei",{"id":"zm_yunxi","name":"Yunxi","gender":"Male"}]})");
+    auto models = parseModelsJson(R"({"data":[{"id":"gpt-4o"},{"id":"kokoro-tts-v1"}]})");
+    AppConfig cliCfg;
+    VoiceProfile cliP;
+    cliP.id = "cli-1"; cliP.name = "Local TTS"; cliP.provider = Provider::CLI;
+    cliP.command = R"(C:\tools\tts.exe)"; cliP.voice = "zh_female_yangguangtianmei_uranus_bigtts"; cliP.appId = "app-99";
+    VoiceProfile cliDef;
+    cliDef.id = "cli-2"; cliDef.name = "Default"; cliDef.provider = Provider::CLI; cliDef.command = "tts.exe";
+    cliCfg.profiles = {cliP, cliDef};
+    cliCfg.selectedProfileId = "cli-1";
+    AppConfig cliDec = AppConfig::fromJson(cliCfg.toJson());
+    check("CLI voice discovery, models probe & CLI voice/appId round-trip",
+          cliExecOk &&
+          cliCat.defaultVoice == "auto" &&
+          cliCat.featured.size() == 2 &&
+          cliCat.voices.size() == 2 &&
+          cliCat.voices[1].id == "v1" &&
+          cliCat.voices[1].category == "Female" &&
+          cliCat.voices[1].tag == "Youth" &&
+          oaiCat.voices.size() == 2 &&
+          models == std::vector<std::string>({"kokoro-tts-v1"}) &&
+          cliDec.profiles.size() == 2 &&
+          cliDec.profiles[0].effectiveCLIVoice() == "zh_female_yangguangtianmei_uranus_bigtts" &&
+          cliDec.profiles[0].appId == "app-99" &&
+          cliDec.profiles[1].effectiveCLIVoice().empty());
 
     return fails == 0 ? 0 : 1;
 }
@@ -1005,7 +1324,7 @@ struct ISpVoiceMin : public IUnknown {
 static const CLSID kCLSID_SpVoice = {0x96749377, 0x3391, 0x11D2, {0x9E,0xE3,0x00,0xC0,0x4F,0x79,0x73,0x96}};
 static const IID   kIID_ISpVoice  = {0x6C44DF74, 0x72B9, 0x4992, {0xA1,0xEC,0xEF,0x99,0x6E,0x04,0x22,0xD4}};
 
-// MARK: - WaveOut Real-Time 24kHz Mono PCM Player
+// MARK: - WaveOut Real-Time 24kHz Mono PCM Player (Deadlock-Free Reap Queue)
 
 class WaveOutPlayer {
 public:
@@ -1021,6 +1340,8 @@ public:
         wf.nBlockAlign = 2;
         wf.nAvgBytesPerSec = 48000;
         stopped_ = false;
+        inFlight_ = 0;
+        bufferedBytes_ = 0;
         if (waveOutOpen(&hwo_, WAVE_MAPPER, &wf, reinterpret_cast<DWORD_PTR>(&WaveOutPlayer::waveProc),
                         reinterpret_cast<DWORD_PTR>(this), CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
             hwo_ = nullptr;
@@ -1029,18 +1350,32 @@ public:
         return true;
     }
 
+    size_t bufferedBytes() const { return bufferedBytes_.load(); }
+
+    void reapDone() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (hwo_) reapDoneFor(hwo_);
+    }
+
     void feed(const std::vector<int16_t>& samples) {
         if (samples.empty() || stopped_) return;
         std::lock_guard<std::mutex> lk(mu_);
         if (!hwo_ || stopped_) return;
+        reapDoneFor(hwo_);
         auto* blk = new Block();
         blk->data = samples;
         blk->hdr.lpData = reinterpret_cast<LPSTR>(blk->data.data());
         blk->hdr.dwBufferLength = DWORD(blk->data.size() * sizeof(int16_t));
         blk->hdr.dwUser = reinterpret_cast<DWORD_PTR>(blk);
         if (waveOutPrepareHeader(hwo_, &blk->hdr, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+            bufferedBytes_ += blk->hdr.dwBufferLength;
             ++inFlight_;
-            waveOutWrite(hwo_, &blk->hdr, sizeof(WAVEHDR));
+            if (waveOutWrite(hwo_, &blk->hdr, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+                --inFlight_;
+                subBuffered(blk->hdr.dwBufferLength);
+                waveOutUnprepareHeader(hwo_, &blk->hdr, sizeof(WAVEHDR));
+                delete blk;
+            }
         } else {
             delete blk;
         }
@@ -1048,8 +1383,10 @@ public:
 
     void waitDrain(const std::atomic<bool>& cancelFlag) {
         while (!cancelFlag.load() && inFlight_.load() > 0) {
+            reapDone();
             Sleep(20);
         }
+        reapDone();
     }
 
     void stop() {
@@ -1062,9 +1399,18 @@ public:
         }
         if (h) {
             waveOutReset(h);
+            reapDoneFor(h);
             waveOutClose(h);
+        } else {
+            std::vector<Block*> leftover;
+            {
+                std::lock_guard<std::mutex> dlk(doneMu_);
+                leftover.swap(doneBlocks_);
+            }
+            for (auto* blk : leftover) delete blk;
         }
         inFlight_ = 0;
+        bufferedBytes_ = 0;
     }
 
 private:
@@ -1073,26 +1419,52 @@ private:
         std::vector<int16_t> data;
     };
 
-    static void CALLBACK waveProc(HWAVEOUT hwo, UINT msg, DWORD_PTR inst, DWORD_PTR p1, DWORD_PTR) {
+    void subBuffered(size_t n) {
+        size_t cur = bufferedBytes_.load();
+        while (true) {
+            size_t next = (cur > n) ? (cur - n) : 0;
+            if (bufferedBytes_.compare_exchange_weak(cur, next)) break;
+        }
+    }
+
+    void reapDoneFor(HWAVEOUT h) {
+        std::vector<Block*> ready;
+        {
+            std::lock_guard<std::mutex> dlk(doneMu_);
+            ready.swap(doneBlocks_);
+        }
+        for (auto* blk : ready) {
+            if (h) waveOutUnprepareHeader(h, &blk->hdr, sizeof(WAVEHDR));
+            delete blk;
+        }
+    }
+
+    static void CALLBACK waveProc(HWAVEOUT, UINT msg, DWORD_PTR inst, DWORD_PTR p1, DWORD_PTR) {
         if (msg == WOM_DONE) {
             auto* self = reinterpret_cast<WaveOutPlayer*>(inst);
             auto* hdr = reinterpret_cast<WAVEHDR*>(p1);
-            if (hdr) {
+            if (self && hdr) {
                 auto* blk = reinterpret_cast<Block*>(hdr->dwUser);
-                waveOutUnprepareHeader(hwo, hdr, sizeof(WAVEHDR));
-                delete blk;
+                self->subBuffered(hdr->dwBufferLength);
+                if (self->inFlight_ > 0) --self->inFlight_;
+                if (blk) {
+                    std::lock_guard<std::mutex> dlk(self->doneMu_);
+                    self->doneBlocks_.push_back(blk);
+                }
             }
-            if (self && self->inFlight_ > 0) --self->inFlight_;
         }
     }
 
     std::mutex mu_;
     HWAVEOUT hwo_ = nullptr;
+    std::mutex doneMu_;
+    std::vector<Block*> doneBlocks_;
     std::atomic<bool> stopped_{false};
     std::atomic<int> inFlight_{0};
+    std::atomic<size_t> bufferedBytes_{0};
 };
 
-// MARK: - WinHTTP Streaming Helper
+// MARK: - WinHTTP Helpers (Session Reuse + GET JSON)
 
 static bool winHttpPostStream(
     const std::string& urlStr,
@@ -1101,7 +1473,8 @@ static bool winHttpPostStream(
     const std::atomic<bool>& cancel,
     const std::function<void(const uint8_t*, size_t)>& onData,
     int& outStatus,
-    std::string& outErr)
+    std::string& outErr,
+    HINTERNET hSharedSess = nullptr)
 {
     std::wstring wurl = utf8ToWide(urlStr);
     URL_COMPONENTS uc{};
@@ -1114,17 +1487,30 @@ static bool winHttpPostStream(
         return false;
     }
 
-    HINTERNET hSess = WinHttpOpen(L"VoxTap-Windows/1.1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSess) { outErr = "WinHttpOpen failed"; return false; }
-    WinHttpSetTimeouts(hSess, 10000, 15000, 30000, 35000);
+    HINTERNET hSess = hSharedSess;
+    bool ownSess = (hSess == nullptr);
+    if (ownSess) {
+        hSess = WinHttpOpen(L"VoxTap-Windows/1.2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSess) { outErr = "WinHttpOpen failed"; return false; }
+        WinHttpSetTimeouts(hSess, 10000, 15000, 30000, 35000);
+    }
     HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
-    if (!hConn) { WinHttpCloseHandle(hSess); outErr = "Connection failed"; return false; }
+    if (!hConn) {
+        if (ownSess) WinHttpCloseHandle(hSess);
+        outErr = "Connection failed";
+        return false;
+    }
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hReq = WinHttpOpenRequest(hConn, L"POST", path, nullptr, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); outErr = "OpenRequest failed"; return false; }
+    if (!hReq) {
+        WinHttpCloseHandle(hConn);
+        if (ownSess) WinHttpCloseHandle(hSess);
+        outErr = "OpenRequest failed";
+        return false;
+    }
 
     std::wstring hdrs;
     for (const auto& kv : headers) {
@@ -1135,7 +1521,8 @@ static bool winHttpPostStream(
                                    const_cast<char*>(body.data()), DWORD(body.size()), DWORD(body.size()), 0);
     if (!sent || !WinHttpReceiveResponse(hReq, nullptr)) {
         outErr = "Network request failed";
-        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
+        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn);
+        if (ownSess) WinHttpCloseHandle(hSess);
         return false;
     }
 
@@ -1159,11 +1546,194 @@ static bool winHttpPostStream(
     }
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConn);
-    WinHttpCloseHandle(hSess);
+    if (ownSess) WinHttpCloseHandle(hSess);
 
     if (cancel.load()) return false;
     if (outStatus != 200) {
         outErr = "HTTP " + std::to_string(outStatus) + (errBody.empty() ? "" : (": " + errBody.substr(0, 160)));
+        return false;
+    }
+    return true;
+}
+
+static bool winHttpGetJson(
+    const std::string& urlStr,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    int& outStatus,
+    std::string& outBody,
+    int timeoutMs = 8000)
+{
+    outStatus = 0;
+    outBody.clear();
+    std::wstring wurl = utf8ToWide(urlStr);
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {}, path[2048] = {};
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(wurl.c_str(), DWORD(wurl.size()), 0, &uc)) return false;
+
+    HINTERNET hSess = WinHttpOpen(L"VoxTap-Windows/1.2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) return false;
+    WinHttpSetTimeouts(hSess, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
+    if (!hConn) { WinHttpCloseHandle(hSess); return false; }
+
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                        WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return false; }
+
+    std::wstring hdrs = L"Accept: application/json\r\n";
+    for (const auto& kv : headers) {
+        hdrs += utf8ToWide(kv.first + ": " + kv.second + "\r\n");
+    }
+    BOOL ok = WinHttpSendRequest(hReq, hdrs.c_str(), DWORD(hdrs.size()), nullptr, 0, 0, 0)
+           && WinHttpReceiveResponse(hReq, nullptr);
+    if (!ok) {
+        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
+        return false;
+    }
+
+    DWORD status = 0, sz = sizeof(status);
+    WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+    outStatus = int(status);
+
+    char buf[8192];
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0 && outBody.size() < 2 * 1024 * 1024) {
+        DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
+        DWORD got = 0;
+        if (!WinHttpReadData(hReq, buf, toRead, &got) || got == 0) break;
+        outBody.append(buf, got);
+    }
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+    return outStatus >= 200 && outStatus < 300;
+}
+
+static std::vector<wchar_t> buildCliEnvBlock(double speedVal, size_t chunkIdx, const std::string& voiceVal) {
+    std::vector<std::wstring> entries;
+    if (LPWCH env = GetEnvironmentStringsW()) {
+        const wchar_t* p = env;
+        while (*p) {
+            std::wstring item(p);
+            p += item.size() + 1;
+            std::wstring up = item;
+            for (auto& ch : up) if (ch >= L'a' && ch <= L'z') ch = wchar_t(ch - L'a' + L'A');
+            if (up.rfind(L"VOXTAP_SPEED=", 0) == 0 ||
+                up.rfind(L"VOXTAP_CHUNK_INDEX=", 0) == 0 ||
+                up.rfind(L"VOXTAP_VOICE=", 0) == 0) {
+                continue;
+            }
+            entries.push_back(std::move(item));
+        }
+        FreeEnvironmentStringsW(env);
+    }
+    char spBuf[32];
+    std::snprintf(spBuf, sizeof(spBuf), "%.2f", snapSpeed(speedVal));
+    entries.push_back(L"VOXTAP_SPEED=" + utf8ToWide(spBuf));
+    entries.push_back(L"VOXTAP_CHUNK_INDEX=" + std::to_wstring(chunkIdx));
+    if (!trim(voiceVal).empty()) {
+        entries.push_back(L"VOXTAP_VOICE=" + utf8ToWide(trim(voiceVal)));
+    }
+    std::vector<wchar_t> block;
+    for (const auto& e : entries) {
+        block.insert(block.end(), e.begin(), e.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
+static bool probeCliVoicesWindows(const std::string& rawCmd, bool syncMode, CliVoiceCatalog& outCat, std::string& outErr) {
+    outCat = CliVoiceCatalog{};
+    outErr.clear();
+    std::string exe = extractDirectCliExecutable(rawCmd);
+    if (exe.empty()) {
+        outErr = "Command is not a direct executable";
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE hNull = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    HANDLE outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr;
+    if (!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0)) {
+        if (hNull != INVALID_HANDLE_VALUE) CloseHandle(hNull);
+        if (outR) CloseHandle(outR);
+        if (outW) CloseHandle(outW);
+        if (errR) CloseHandle(errR);
+        if (errW) CloseHandle(errW);
+        outErr = "CreatePipe failed";
+        return false;
+    }
+    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = (hNull != INVALID_HANDLE_VALUE) ? hNull : nullptr;
+    si.hStdOutput = outW;
+    si.hStdError = errW;
+
+    PROCESS_INFORMATION pi{};
+    std::wstring cmdline = L"\"" + utf8ToWide(exe) + L"\" " + (syncMode ? L"--sync-voices" : L"--list-voices");
+    BOOL ok = CreateProcessW(nullptr, &cmdline[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (hNull != INVALID_HANDLE_VALUE) CloseHandle(hNull);
+    CloseHandle(outW);
+    CloseHandle(errW);
+    if (!ok) {
+        CloseHandle(outR);
+        CloseHandle(errR);
+        outErr = "Failed to launch CLI binary";
+        return false;
+    }
+
+    std::string stdoutBuf, stderrBuf;
+    std::thread tOut([&]() {
+        char buf[8192];
+        DWORD got = 0;
+        while (ReadFile(outR, buf, sizeof(buf), &got, nullptr) && got > 0) {
+            if (stdoutBuf.size() < 4 * 1024 * 1024) stdoutBuf.append(buf, got);
+        }
+        CloseHandle(outR);
+    });
+    std::thread tErr([&]() {
+        char buf[1024];
+        DWORD got = 0;
+        while (ReadFile(errR, buf, sizeof(buf), &got, nullptr) && got > 0) {
+            if (stderrBuf.size() < 512) stderrBuf.append(buf, got);
+        }
+        CloseHandle(errR);
+    });
+
+    DWORD timeoutMs = syncMode ? 25000 : 3000;
+    DWORD waitRc = WaitForSingleObject(pi.hProcess, timeoutMs);
+    bool timedOut = (waitRc == WAIT_TIMEOUT);
+    if (timedOut) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 1000);
+    }
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (tOut.joinable()) tOut.join();
+    if (tErr.joinable()) tErr.join();
+
+    if (timedOut) {
+        outErr = "CLI voice probe timed out";
+        return false;
+    }
+    outCat = parseCliVoicesJson(stdoutBuf);
+    if (outCat.voices.empty()) {
+        std::string se = trim(stderrBuf);
+        outErr = !se.empty() ? se : (exitCode != 0 ? "CLI exited with error" : "No voices returned");
         return false;
     }
     return true;
@@ -1266,10 +1836,27 @@ private:
             activePlayer_ = player;
         }
 
+        // Reuse one WinHTTP session across all chunks for TLS / HTTP keep-alive
+        HINTERNET hSess = nullptr;
+        if (prof.provider != Provider::CLI) {
+            hSess = WinHttpOpen(L"VoxTap-Windows/1.2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (hSess) WinHttpSetTimeouts(hSess, 10000, 15000, 30000, 35000);
+        }
+
         WSOLAStretcher stretcher;
         bool gotAnyAudio = false;
+        std::string activeGeminiModel = trim(prof.model).empty() ? "gemini-3.8-flash-lite-tts" : trim(prof.model);
+        static constexpr size_t kHighWaterBytes = 24000 * 2 * 15; // ~15s buffered audio ceiling
 
         for (size_t idx = 0; idx < chunks.size() && !cancel_.load(); ++idx) {
+            if (idx >= 2) {
+                while (!cancel_.load() && player->bufferedBytes() > kHighWaterBytes) {
+                    player->reapDone();
+                    Sleep(40);
+                }
+                if (cancel_.load()) break;
+            }
             const std::string& piece = chunks[idx];
             bool isLast = (idx + 1 == chunks.size());
             ChunkDSPFilter dsp(idx == 0);
@@ -1316,7 +1903,7 @@ private:
                 if (!trim(prof.apiKey).empty()) h.push_back({"Authorization", "Bearer " + trim(prof.apiKey)});
                 std::string body = "{\"model\":\"" + jsonEscape(prof.model) + "\",\"input\":\"" + jsonEscape(piece) +
                                    "\",\"voice\":\"" + jsonEscape(prof.voice) + "\",\"response_format\":\"pcm\",\"sample_rate\":24000}";
-                ok = winHttpPostStream(trim(prof.url), h, body, cancel_, emitPCM, httpStatus, reqErr);
+                ok = winHttpPostStream(trim(prof.url), h, body, cancel_, emitPCM, httpStatus, reqErr, hSess);
             } else if (prof.provider == Provider::XAI) {
                 std::string lang = trim(prof.model).empty() ? "auto" : trim(prof.model);
                 std::vector<std::pair<std::string, std::string>> h = {
@@ -1326,7 +1913,7 @@ private:
                 std::string body = "{\"text\":\"" + jsonEscape(piece) + "\",\"voice_id\":\"" + jsonEscape(prof.voice) +
                                    "\",\"language\":\"" + jsonEscape(lang) +
                                    "\",\"output_format\":{\"codec\":\"pcm\",\"sample_rate\":24000}}";
-                ok = winHttpPostStream("https://api.x.ai/v1/tts", h, body, cancel_, emitPCM, httpStatus, reqErr);
+                ok = winHttpPostStream("https://api.x.ai/v1/tts", h, body, cancel_, emitPCM, httpStatus, reqErr, hSess);
             } else if (prof.provider == Provider::Volcengine) {
                 bool isV3 = (toLower(prof.model).find("2.0") == std::string::npos);
                 if (isV3) {
@@ -1337,17 +1924,23 @@ private:
                     };
                     std::string body = "{\"text\":\"" + jsonEscape(piece) +
                                        "\",\"model_id\":\"doubao-seed-tts-3.0\",\"output_format\":{\"format\":\"pcm\",\"sample_rate\":24000}}";
-                    ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr);
+                    ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr, hSess);
                 } else {
                     std::vector<std::pair<std::string, std::string>> h = {
                         {"Content-Type", "application/json"},
-                        {"X-Api-Resource-Id", "seed-tts-2.0"},
-                        {"X-Api-Key", trim(prof.apiKey)}
+                        {"X-Api-Resource-Id", "seed-tts-2.0"}
                     };
+                    std::string aid = trim(prof.appId), key = trim(prof.apiKey);
+                    if (!aid.empty() && aid != key) {
+                        h.push_back({"X-Api-App-Key", aid});
+                        h.push_back({"X-Api-Access-Key", key});
+                    } else {
+                        h.push_back({"X-Api-Key", key});
+                    }
                     std::string body = "{\"user\":{\"uid\":\"voxtap\"},\"req_params\":{\"text\":\"" + jsonEscape(piece) +
                                        "\",\"speaker\":\"" + jsonEscape(prof.voice) +
                                        "\",\"audio_params\":{\"format\":\"pcm\",\"sample_rate\":24000}}}";
-                    ok = winHttpPostStream("https://openspeech.bytedance.com/api/v3/tts/unidirectional", h, body, cancel_, feedLineStream, httpStatus, reqErr);
+                    ok = winHttpPostStream("https://openspeech.bytedance.com/api/v3/tts/unidirectional", h, body, cancel_, feedLineStream, httpStatus, reqErr, hSess);
                 }
                 if (!lineBuf.empty()) feedLine(lineBuf);
             } else if (prof.provider == Provider::MiniMax) {
@@ -1360,22 +1953,40 @@ private:
                                    "\",\"stream\":true,\"stream_options\":{\"exclude_aggregated_audio\":true},"
                                    "\"voice_setting\":{\"voice_id\":\"" + jsonEscape(prof.voice) + "\",\"speed\":1.0,\"vol\":1.0,\"pitch\":0},"
                                    "\"audio_setting\":{\"sample_rate\":24000,\"format\":\"pcm\",\"channel\":1}}";
-                ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr);
+                ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr, hSess);
                 if (!lineBuf.empty()) feedLine(lineBuf);
             } else if (prof.provider == Provider::Gemini) {
+                static const char* kGeminiPool[3] = {
+                    "gemini-3.8-flash-lite-tts",
+                    "gemini-3.8-flash-tts",
+                    "gemini-3.1-flash-tts-preview"
+                };
+                std::vector<std::string> candidates = {activeGeminiModel};
+                for (const char* fm : kGeminiPool) {
+                    if (activeGeminiModel != fm) candidates.emplace_back(fm);
+                }
                 std::string url = "https://generativelanguage.googleapis.com/v1beta/interactions";
                 std::vector<std::pair<std::string, std::string>> h = {
                     {"Content-Type", "application/json"},
                     {"x-goog-api-key", trim(prof.apiKey)}
                 };
-                std::string body = "{\"model\":\"" + jsonEscape(prof.model) +
-                                   "\",\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"" + jsonEscape(piece) + "\"}]}],"
-                                   "\"response_format\":{\"type\":\"audio\"},\"generation_config\":{\"speech_config\":[{\"voice\":\"" +
-                                   jsonEscape(prof.voice) + "\"}]},\"stream\":true}";
-                ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr);
-                if (!lineBuf.empty()) feedLine(lineBuf);
+                for (const auto& modelCand : candidates) {
+                    if (cancel_.load()) break;
+                    lineBuf.clear(); streamErr.clear(); reqErr.clear(); httpStatus = 0;
+                    std::string body = "{\"model\":\"" + jsonEscape(modelCand) +
+                                       "\",\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"" + jsonEscape(piece) + "\"}]}],"
+                                       "\"response_format\":{\"type\":\"audio\"},\"generation_config\":{\"speech_config\":[{\"voice\":\"" +
+                                       jsonEscape(prof.voice) + "\"}]},\"stream\":true}";
+                    ok = winHttpPostStream(url, h, body, cancel_, feedLineStream, httpStatus, reqErr, hSess);
+                    if (!lineBuf.empty()) feedLine(lineBuf);
+                    if (ok && streamErr.empty() && chunkGot) {
+                        activeGeminiModel = modelCand;
+                        break;
+                    }
+                    if (httpStatus != 429 || chunkGot) break;
+                }
             } else if (prof.provider == Provider::CLI) {
-                ok = runCliPipe(prof.command, piece, emitPCM, reqErr);
+                ok = runCliPipe(prof, piece, idx, emitPCM, reqErr);
             }
 
             if (cancel_.load()) break;
@@ -1390,6 +2001,7 @@ private:
             }
         }
 
+        if (hSess) WinHttpCloseHandle(hSess);
         if (!cancel_.load()) {
             auto fl = stretcher.flush();
             if (!fl.empty()) player->feed(fl);
@@ -1402,45 +2014,85 @@ private:
         }
     }
 
-    bool runCliPipe(const std::string& cmd, const std::string& text,
+    bool runCliPipe(const VoiceProfile& prof, const std::string& text, size_t chunkIdx,
                     const std::function<void(const uint8_t*, size_t)>& onData, std::string& errOut) {
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr;
-        if (!CreatePipe(&inR, &inW, &sa, 0) || !CreatePipe(&outR, &outW, &sa, 0)) {
+        HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr;
+        if (!CreatePipe(&inR, &inW, &sa, 0) || !CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0)) {
+            if (inR) CloseHandle(inR); if (inW) CloseHandle(inW);
+            if (outR) CloseHandle(outR); if (outW) CloseHandle(outW);
+            if (errR) CloseHandle(errR); if (errW) CloseHandle(errW);
             errOut = "CreatePipe failed";
             return false;
         }
         SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
 
         STARTUPINFOW si{}; si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
-        si.hStdInput = inR; si.hStdOutput = outW; si.hStdError = outW;
+        si.hStdInput = inR;
+        si.hStdOutput = outW;
+        si.hStdError = errW; // Strictly isolated from stdout PCM stream
         PROCESS_INFORMATION pi{};
-        std::wstring cmdline = L"cmd.exe /d /s /c \"" + utf8ToWide(cmd) + L"\"";
-        BOOL ok = CreateProcessW(nullptr, &cmdline[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-        CloseHandle(inR); CloseHandle(outW);
+        std::wstring cmdline = L"cmd.exe /d /s /c \"" + utf8ToWide(prof.command) + L"\"";
+        std::vector<wchar_t> envBlock = buildCliEnvBlock(liveSpeed_.load(), chunkIdx, prof.effectiveCLIVoice());
+        BOOL ok = CreateProcessW(nullptr, &cmdline[0], nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                 envBlock.data(), nullptr, &si, &pi);
+        CloseHandle(inR); CloseHandle(outW); CloseHandle(errW);
         if (!ok) {
-            CloseHandle(inW); CloseHandle(outR);
+            CloseHandle(inW); CloseHandle(outR); CloseHandle(errR);
             errOut = "Failed to launch command";
             return false;
         }
-        DWORD written = 0;
-        WriteFile(inW, text.data(), DWORD(text.size()), &written, nullptr);
-        CloseHandle(inW);
+
+        // Write UTF-8 stdin on a worker thread so large chunks cannot deadlock with stdout
+        std::thread tWrite([inW, text]() {
+            size_t off = 0;
+            while (off < text.size()) {
+                DWORD written = 0;
+                if (!WriteFile(inW, text.data() + off, DWORD(text.size() - off), &written, nullptr) || written == 0) break;
+                off += written;
+            }
+            CloseHandle(inW);
+        });
+
+        // Drain stderr independently so diagnostic logs never block or corrupt PCM audio
+        std::string stderrBuf;
+        std::thread tErr([errR, &stderrBuf]() {
+            char buf[1024];
+            DWORD got = 0;
+            while (ReadFile(errR, buf, sizeof(buf), &got, nullptr) && got > 0) {
+                if (stderrBuf.size() < 512) stderrBuf.append(buf, got);
+            }
+            CloseHandle(errR);
+        });
 
         uint8_t buf[8192];
         DWORD got = 0;
+        size_t totalAudioBytes = 0;
         while (!cancel_.load() && ReadFile(outR, buf, sizeof(buf), &got, nullptr) && got > 0) {
+            totalAudioBytes += got;
             onData(buf, got);
         }
         if (cancel_.load()) TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 1000);
+        WaitForSingleObject(pi.hProcess, 1500);
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
         CloseHandle(outR);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
-        return !cancel_.load();
+        if (tWrite.joinable()) tWrite.join();
+        if (tErr.joinable()) tErr.join();
+
+        if (!cancel_.load() && totalAudioBytes == 0) {
+            std::string se = trim(stderrBuf);
+            if (!se.empty()) errOut = se.substr(0, 180);
+            else if (exitCode != 0) errOut = "Command exited with code " + std::to_string(exitCode);
+        }
+        return !cancel_.load() && totalAudioBytes > 0;
     }
 
     std::atomic<bool> speaking_{false};
@@ -1453,7 +2105,7 @@ private:
     std::shared_ptr<WaveOutPlayer> activePlayer_;
 };
 
-// MARK: - Selection Capture & Clipboard Relay (with Explorer Desktop Guard)
+// MARK: - Selection Capture & Non-Destructive Clipboard Relay (with Explorer Desktop Guard)
 
 static std::chrono::steady_clock::time_point g_lastUserCopyAt;
 static DWORD g_internalClipSeq = 0;
@@ -1474,15 +2126,78 @@ static bool readClipboardText(std::string& out) {
     return ok && !trim(out).empty();
 }
 
-static void writeClipboardText(const std::wstring& w) {
+struct SavedClipFormat {
+    UINT fmt;
+    std::vector<uint8_t> bytes;
+};
+
+static bool isMemoryClipboardFormat(UINT fmt, UINT fmtExcl, UINT fmtHist) {
+    if (fmt == 0 || fmt == fmtExcl || fmt == fmtHist) return false;
+    if (fmt == CF_BITMAP || fmt == CF_METAFILEPICT || fmt == CF_SYLK || fmt == CF_DIF ||
+        fmt == CF_TIFF || fmt == CF_PALETTE || fmt == CF_PENDATA || fmt == CF_ENHMETAFILE ||
+        fmt == CF_OWNERDISPLAY || fmt == CF_DSPTEXT || fmt == CF_DSPBITMAP ||
+        fmt == CF_DSPMETAFILEPICT || fmt == CF_DSPENHMETAFILE) return false;
+    if ((fmt >= CF_GDIOBJFIRST && fmt <= CF_GDIOBJLAST) ||
+        (fmt >= CF_PRIVATEFIRST && fmt <= CF_PRIVATELAST)) return false;
+    return true;
+}
+
+static std::vector<SavedClipFormat> snapshotClipboard() {
+    std::vector<SavedClipFormat> saved;
+    if (!OpenClipboard(nullptr)) return saved;
+    UINT fmtExcl = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    UINT fmtHist = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    size_t totalBytes = 0;
+    UINT fmt = 0;
+    while ((fmt = EnumClipboardFormats(fmt)) != 0) {
+        if (!isMemoryClipboardFormat(fmt, fmtExcl, fmtHist)) continue;
+        HANDLE h = GetClipboardData(fmt);
+        if (!h) continue;
+        SIZE_T sz = GlobalSize(h);
+        if (sz == 0 || sz > 4 * 1024 * 1024 || totalBytes + sz > 8 * 1024 * 1024) continue;
+        void* p = GlobalLock(h);
+        if (p) {
+            SavedClipFormat item{fmt, std::vector<uint8_t>(sz)};
+            std::memcpy(item.bytes.data(), p, sz);
+            GlobalUnlock(h);
+            totalBytes += sz;
+            saved.push_back(std::move(item));
+        }
+    }
+    CloseClipboard();
+    return saved;
+}
+
+static void restoreClipboard(const std::vector<SavedClipFormat>& saved) {
     if (!OpenClipboard(nullptr)) return;
     EmptyClipboard();
-    if (!w.empty()) {
-        size_t bytes = (w.size() + 1) * sizeof(wchar_t);
-        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    for (const auto& item : saved) {
+        if (item.bytes.empty()) continue;
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, item.bytes.size());
         if (h) {
             void* p = GlobalLock(h);
-            if (p) { std::memcpy(p, w.c_str(), bytes); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
+            if (p) {
+                std::memcpy(p, item.bytes.data(), item.bytes.size());
+                GlobalUnlock(h);
+                if (!SetClipboardData(item.fmt, h)) GlobalFree(h);
+            } else {
+                GlobalFree(h);
+            }
+        }
+    }
+    // Tag restore so Win+V Clipboard History & monitors ignore VoxTap's temporary capture
+    UINT fmtExcl = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    if (fmtExcl) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+            if (void* p = GlobalLock(h)) { *static_cast<DWORD*>(p) = 1; GlobalUnlock(h); if (!SetClipboardData(fmtExcl, h)) GlobalFree(h); }
+            else GlobalFree(h);
+        }
+    }
+    UINT fmtHist = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    if (fmtHist) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+            if (void* p = GlobalLock(h)) { *static_cast<DWORD*>(p) = 0; GlobalUnlock(h); if (!SetClipboardData(fmtHist, h)) GlobalFree(h); }
+            else GlobalFree(h);
         }
     }
     g_internalClipSeq = GetClipboardSequenceNumber();
@@ -1499,25 +2214,18 @@ static std::string captureSelectedText() {
             return "";
         }
     }
-    std::wstring savedW;
-    if (OpenClipboard(nullptr)) {
-        HANDLE h = GetClipboardData(CF_UNICODETEXT);
-        if (h) {
-            const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h));
-            if (p) { savedW = p; GlobalUnlock(h); }
-        }
-        CloseClipboard();
-    }
+    auto savedClip = snapshotClipboard();
     DWORD before = GetClipboardSequenceNumber();
-    INPUT inp[6]{};
+    INPUT inp[8]{};
     int n = 0;
-    // Release any lingering Shift/Alt/Win modifiers cleanly, then press Ctrl+C
     auto addKey = [&](WORD vk, DWORD fl) {
         inp[n].type = INPUT_KEYBOARD;
         inp[n].ki.wVk = vk;
         inp[n].ki.dwFlags = fl;
         ++n;
     };
+    if (GetAsyncKeyState(VK_MENU) & 0x8000)  addKey(VK_MENU, KEYEVENTF_KEYUP);
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) addKey(VK_SHIFT, KEYEVENTF_KEYUP);
     addKey(VK_CONTROL, 0);
     addKey('C', 0);
     addKey('C', KEYEVENTF_KEYUP);
@@ -1529,33 +2237,70 @@ static std::string captureSelectedText() {
         Sleep(10);
         if (GetClipboardSequenceNumber() != before) {
             readClipboardText(result);
-            writeClipboardText(savedW);
+            restoreClipboard(savedClip);
             break;
         }
     }
     return trim(result);
 }
 
-// MARK: - Studio Emerald Tray Flyout & Global Hotkeys
+// MARK: - Studio Emerald Tray Flyout, High-DPI & Global Hotkeys
 
-static constexpr UINT WM_TRAYICON     = WM_APP + 1;
-static constexpr UINT WM_TRIGGER_MAIN = WM_APP + 2;
-static constexpr UINT WM_TRIGGER_CLIP = WM_APP + 3;
-static constexpr UINT WM_SPEECH_STATE = WM_APP + 4;
-static constexpr UINT ID_TIMER_ANIM   = 101;
-static constexpr int  HK_ID_MAIN      = 1;
-static constexpr int  HK_ID_CLIP      = 2;
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+static constexpr UINT WM_TRAYICON          = WM_APP + 1;
+static constexpr UINT WM_TRIGGER_MAIN      = WM_APP + 2;
+static constexpr UINT WM_TRIGGER_CLIP      = WM_APP + 3;
+static constexpr UINT WM_SPEECH_STATE      = WM_APP + 4;
+static constexpr UINT WM_CLI_PROBE_DONE    = WM_APP + 5;
+static constexpr UINT WM_OAI_PROBE_DONE    = WM_APP + 6;
+static constexpr UINT WM_UPDATE_CHECK_DONE = WM_APP + 7;
+static constexpr UINT ID_TIMER_ANIM        = 101;
+static constexpr int  HK_ID_MAIN           = 1;
+static constexpr int  HK_ID_CLIP           = 2;
+static constexpr int  HK_ID_TEST           = 99;
 
 static HWND g_mainHwnd = nullptr;
 static HWND g_flyoutHwnd = nullptr;
+static HWND g_inlineEdit = nullptr;
+static WNDPROC g_origEditProc = nullptr;
+static HBRUSH g_editBgBrush = nullptr;
+static HFONT g_editFont = nullptr;
 static HHOOK g_kbHook = nullptr;
 static NOTIFYICONDATAW g_nid{};
 static SpeechManager g_speech;
 static std::string g_notice;
 
-// Low-level single-modifier tap state
+// Low-level single-modifier tap & shortcut recorder state
 static std::atomic<bool> g_modDown{false};
 static std::chrono::steady_clock::time_point g_modDownAt;
+static std::atomic<int> g_recordingTarget{0}; // 0=none, 1=main shortcut, 2=clipboard shortcut
+static std::string g_hotkeyStatus;
+
+// Per-Monitor V2 DPI helpers
+static UINT currentDpi(HWND hwnd) {
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+        if (hwnd) {
+            using FnWinDpi = UINT(WINAPI*)(HWND);
+            if (auto fn = reinterpret_cast<FnWinDpi>(GetProcAddress(u32, "GetDpiForWindow"))) {
+                UINT d = fn(hwnd);
+                if (d >= 72 && d <= 480) return d;
+            }
+        }
+        using FnSysDpi = UINT(WINAPI*)();
+        if (auto fn = reinterpret_cast<FnSysDpi>(GetProcAddress(u32, "GetDpiForSystem"))) {
+            UINT d = fn();
+            if (d >= 72 && d <= 480) return d;
+        }
+    }
+    return 96;
+}
+
+static inline int S(int px, UINT dpi) {
+    return MulDiv(px, int(dpi), 96);
+}
 
 static bool matchesModifierVK(DWORD vk) {
     const std::string& m = g_cfg.hotkeyMod;
@@ -1568,7 +2313,7 @@ static bool matchesModifierVK(DWORD vk) {
 }
 
 static LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (nCode == HC_ACTION && g_cfg.hotkeyMode == "singleTap") {
+    if (nCode == HC_ACTION && g_cfg.hotkeyMode == "singleTap" && g_recordingTarget.load() == 0) {
         auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
         if (!(kb->flags & LLKHF_INJECTED)) {
             bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
@@ -1603,42 +2348,497 @@ static void syncHotkeys() {
     }
 }
 
+static std::string formatKeyCombo(const KeyCombo& kc) {
+    if (!kc.valid()) return "";
+    std::string s;
+    if (kc.mods & MOD_CONTROL) s += "Ctrl+";
+    if (kc.mods & MOD_ALT)     s += "Alt+";
+    if (kc.mods & MOD_SHIFT)   s += "Shift+";
+    if (kc.mods & MOD_WIN)     s += "Win+";
+    if (kc.vk >= VK_F1 && kc.vk <= VK_F20) {
+        s += "F" + std::to_string(kc.vk - VK_F1 + 1);
+    } else if ((kc.vk >= 'A' && kc.vk <= 'Z') || (kc.vk >= '0' && kc.vk <= '9')) {
+        s.push_back(char(kc.vk));
+    } else if (kc.vk == VK_SPACE) {
+        s += "Space";
+    } else if (kc.vk == VK_TAB) {
+        s += "Tab";
+    } else if (kc.vk == VK_RETURN) {
+        s += "Enter";
+    } else if (kc.vk == VK_BACK) {
+        s += "Backspace";
+    } else if (kc.vk == VK_DELETE) {
+        s += "Delete";
+    } else if (kc.vk == VK_INSERT) {
+        s += "Insert";
+    } else if (kc.vk == VK_HOME) {
+        s += "Home";
+    } else if (kc.vk == VK_END) {
+        s += "End";
+    } else if (kc.vk == VK_PRIOR) {
+        s += "PgUp";
+    } else if (kc.vk == VK_NEXT) {
+        s += "PgDn";
+    } else if (kc.vk == VK_UP) {
+        s += "Up";
+    } else if (kc.vk == VK_DOWN) {
+        s += "Down";
+    } else if (kc.vk == VK_LEFT) {
+        s += "Left";
+    } else if (kc.vk == VK_RIGHT) {
+        s += "Right";
+    } else {
+        UINT ch = MapVirtualKeyW(kc.vk, MAPVK_VK_TO_CHAR) & 0xFFFF;
+        if (ch >= 0x21 && ch < 0x7F) s.push_back(char(ch));
+        else s += "Key";
+    }
+    return s;
+}
+
 static std::string hotkeyDisplay() {
     if (g_cfg.hotkeyMode == "combo" && g_cfg.hotkeyCombo.valid()) {
-        std::string s;
-        if (g_cfg.hotkeyCombo.mods & MOD_CONTROL) s += "Ctrl+";
-        if (g_cfg.hotkeyCombo.mods & MOD_ALT)     s += "Alt+";
-        if (g_cfg.hotkeyCombo.mods & MOD_SHIFT)   s += "Shift+";
-        if (g_cfg.hotkeyCombo.mods & MOD_WIN)     s += "Win+";
-        if (g_cfg.hotkeyCombo.vk >= VK_F1 && g_cfg.hotkeyCombo.vk <= VK_F20) {
-            s += "F" + std::to_string(g_cfg.hotkeyCombo.vk - VK_F1 + 1);
-        } else if ((g_cfg.hotkeyCombo.vk >= 'A' && g_cfg.hotkeyCombo.vk <= 'Z') ||
-                   (g_cfg.hotkeyCombo.vk >= '0' && g_cfg.hotkeyCombo.vk <= '9')) {
-            s.push_back(char(g_cfg.hotkeyCombo.vk));
-        } else {
-            s += "Key";
-        }
-        return s;
+        return formatKeyCombo(g_cfg.hotkeyCombo);
     }
     std::string m = g_cfg.hotkeyMod;
     if (!m.empty()) m[0] = char(std::toupper(static_cast<unsigned char>(m[0])));
     return m;
 }
 
-// MARK: - Minimalist Studio Emerald Flyout Window
+// MARK: - Studio Emerald Flyout State, Editor & Async Probe State
 
-enum class FlyoutRoute { Home, Hotkey, More };
+enum class FlyoutRoute { Home, AddProviders, Editor, Hotkey, More };
 static FlyoutRoute g_route = FlyoutRoute::Home;
 static bool g_draggingSlider = false;
+static bool g_suppressAutoHide = false;
 static double g_animPhase = 0.0;
 static RECT g_sliderRect{};
-static constexpr int kFlyW = 336;
+static constexpr int kFlyWBase = 352;
+
+struct SuppressHideGuard {
+    bool prev;
+    SuppressHideGuard() : prev(g_suppressAutoHide) { g_suppressAutoHide = true; }
+    ~SuppressHideGuard() { g_suppressAutoHide = prev; }
+};
 
 struct ClickZone {
     RECT rc;
     std::function<void()> action;
 };
 static std::vector<ClickZone> g_zones;
+
+// In-app Profile Editor draft & async discovery state
+static VoiceProfile g_draft;
+static bool g_draftIsNew = true;
+static std::string g_activeEditField; // "", "name", "url", "apiKey", "appId", "model", "voice", "command"
+static std::string g_editorNotice;
+
+static std::mutex g_asyncMu;
+static std::atomic<uint64_t> g_probeGen{0};
+static bool g_cliProbing = false;
+static CliVoiceCatalog g_cliCatalog;
+static std::string g_cliProbeStatus;
+static bool g_oaiProbing = false;
+static std::vector<DiscoveredVoice> g_oaiVoices;
+static std::vector<std::string> g_oaiModels;
+static std::string g_oaiProbeStatus;
+
+// GitHub Update Checker state
+enum class UpdateState { Idle, Checking, UpToDate, Available, Failed };
+static UpdateState g_updateState = UpdateState::Idle;
+static std::string g_latestVersionTag;
+
+static void positionAndShowFlyout(bool show);
+static void triggerCliVoiceProbe(bool syncMode);
+
+static std::string maskSecret(const std::string& s) {
+    std::string t = trim(s);
+    if (t.empty()) return "";
+    if (t.size() <= 8) return "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2";
+    return t.substr(0, 4) + "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2" + t.substr(t.size() - 4);
+}
+
+static std::string* draftFieldPtr(const std::string& field) {
+    if (field == "name")    return &g_draft.name;
+    if (field == "url")     return &g_draft.url;
+    if (field == "apiKey")  return &g_draft.apiKey;
+    if (field == "appId")   return &g_draft.appId;
+    if (field == "model")   return &g_draft.model;
+    if (field == "voice")   return &g_draft.voice;
+    if (field == "command") return &g_draft.command;
+    return nullptr;
+}
+
+static void cancelInlineEdit() {
+    g_activeEditField.clear();
+    if (g_inlineEdit) ShowWindow(g_inlineEdit, SW_HIDE);
+}
+
+static void commitInlineEdit() {
+    if (g_activeEditField.empty() || !g_inlineEdit) return;
+    int len = GetWindowTextLengthW(g_inlineEdit);
+    std::wstring buf(size_t(std::max(0, len)) + 1, L'\0');
+    if (len > 0) GetWindowTextW(g_inlineEdit, &buf[0], len + 1);
+    buf.resize(size_t(std::max(0, len)));
+    std::string val = wideToUtf8(buf);
+    std::string field = g_activeEditField;
+    g_activeEditField.clear();
+    ShowWindow(g_inlineEdit, SW_HIDE);
+    if (std::string* dst = draftFieldPtr(field)) {
+        bool changed = (*dst != val);
+        *dst = val;
+        if (field == "command" && changed && g_draft.provider == Provider::CLI) {
+            triggerCliVoiceProbe(false);
+        }
+    }
+    if (g_flyoutHwnd && IsWindowVisible(g_flyoutHwnd)) InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
+}
+
+static void beginInlineEdit(const std::string& field, RECT rc, UINT dpi) {
+    commitInlineEdit();
+    std::string* src = draftFieldPtr(field);
+    if (!src || !g_inlineEdit) return;
+    g_activeEditField = field;
+    if (g_editFont) DeleteObject(g_editFont);
+    g_editFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    SendMessageW(g_inlineEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_editFont), TRUE);
+    std::wstring w = utf8ToWide(*src);
+    SetWindowTextW(g_inlineEdit, w.c_str());
+    int padY = S(5, dpi);
+    int h = std::max(S(20, dpi), int(rc.bottom - rc.top) - padY * 2);
+    MoveWindow(g_inlineEdit, rc.left + S(4, dpi), rc.top + padY, std::max(S(40, dpi), int(rc.right - rc.left) - S(8, dpi)), h, TRUE);
+    ShowWindow(g_inlineEdit, SW_SHOW);
+    SetFocus(g_inlineEdit);
+    SendMessageW(g_inlineEdit, EM_SETSEL, 0, -1);
+}
+
+static LRESULT CALLBACK inlineEditSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN) {
+        if (wp == VK_RETURN) {
+            commitInlineEdit();
+            return 0;
+        }
+        if (wp == VK_ESCAPE) {
+            cancelInlineEdit();
+            if (g_flyoutHwnd) { SetFocus(g_flyoutHwnd); InvalidateRect(g_flyoutHwnd, nullptr, FALSE); }
+            return 0;
+        }
+        if (wp == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+    } else if (msg == WM_KILLFOCUS) {
+        if (!g_activeEditField.empty()) commitInlineEdit();
+    }
+    return CallWindowProcW(g_origEditProc, hwnd, msg, wp, lp);
+}
+
+static void triggerCliVoiceProbe(bool syncMode) {
+    std::string cmd = trim(g_draft.command);
+    uint64_t gen = ++g_probeGen;
+    {
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        g_cliProbing = true;
+        g_cliProbeStatus = syncMode ? L("Syncing voices…", "正在同步音色…") : L("Probing voices…", "正在探测音色…");
+        if (!syncMode) g_cliCatalog = CliVoiceCatalog{};
+    }
+    if (g_flyoutHwnd && IsWindowVisible(g_flyoutHwnd)) InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
+
+    std::thread([cmd, syncMode, gen]() {
+        CliVoiceCatalog cat;
+        std::string err;
+        bool ok = probeCliVoicesWindows(cmd, syncMode, cat, err);
+        {
+            std::lock_guard<std::mutex> lk(g_asyncMu);
+            if (g_probeGen.load() != gen) return;
+            g_cliProbing = false;
+            if (ok) {
+                g_cliCatalog = std::move(cat);
+                g_cliProbeStatus = std::to_string(g_cliCatalog.voices.size()) + " " + L("voices", "个音色");
+            } else {
+                g_cliProbeStatus = syncMode ? err : "";
+            }
+        }
+        if (g_mainHwnd) PostMessageW(g_mainHwnd, WM_CLI_PROBE_DONE, 0, 0);
+    }).detach();
+}
+
+static void triggerOpenAIProbe() {
+    std::string baseUrl = trim(g_draft.url);
+    std::string apiKey = trim(g_draft.apiKey);
+    uint64_t gen = ++g_probeGen;
+    {
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        g_oaiProbing = true;
+        g_oaiProbeStatus = L("Probing…", "正在探测…");
+    }
+    if (g_flyoutHwnd && IsWindowVisible(g_flyoutHwnd)) InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
+
+    std::thread([baseUrl, apiKey, gen]() {
+        // Derive /v1 base URL from .../v1/audio/speech
+        std::string root = baseUrl;
+        size_t pos = root.find("/audio/speech");
+        if (pos != std::string::npos) root = root.substr(0, pos);
+        while (!root.empty() && root.back() == '/') root.pop_back();
+
+        std::vector<std::pair<std::string, std::string>> h;
+        if (!apiKey.empty()) h.push_back({"Authorization", "Bearer " + apiKey});
+
+        int stV = 0, stM = 0;
+        std::string bodyV, bodyM;
+        std::vector<DiscoveredVoice> voices;
+        std::vector<std::string> models;
+        if (!root.empty()) {
+            if (winHttpGetJson(root + "/audio/voices", h, stV, bodyV, 5000)) {
+                voices = parseCliVoicesJson(bodyV).voices;
+            }
+            if (winHttpGetJson(root + "/models", h, stM, bodyM, 5000)) {
+                models = parseModelsJson(bodyM);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_asyncMu);
+            if (g_probeGen.load() != gen) return;
+            g_oaiProbing = false;
+            g_oaiVoices = std::move(voices);
+            g_oaiModels = std::move(models);
+            if (!g_oaiVoices.empty() || !g_oaiModels.empty()) {
+                g_oaiProbeStatus = std::to_string(g_oaiVoices.size()) + "v / " + std::to_string(g_oaiModels.size()) + "m";
+            } else {
+                g_oaiProbeStatus = L("No endpoints found", "未探测到列表");
+            }
+        }
+        if (g_mainHwnd) PostMessageW(g_mainHwnd, WM_OAI_PROBE_DONE, 0, 0);
+    }).detach();
+}
+
+static void triggerUpdateCheck() {
+    {
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        if (g_updateState == UpdateState::Checking) return;
+        g_updateState = UpdateState::Checking;
+        g_latestVersionTag.clear();
+    }
+    if (g_flyoutHwnd && IsWindowVisible(g_flyoutHwnd)) InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
+
+    std::thread([]() {
+        int st = 0;
+        std::string body;
+        bool ok = winHttpGetJson("https://api.github.com/repos/lianglive/voxtap/releases/latest", {}, st, body, 8000);
+        std::string tag;
+        if (ok) extractJsonString(body, "tag_name", tag);
+        {
+            std::lock_guard<std::mutex> lk(g_asyncMu);
+            if (!ok || trim(tag).empty()) {
+                g_updateState = UpdateState::Failed;
+            } else if (isVersionNewer(tag, kAppVersion)) {
+                g_updateState = UpdateState::Available;
+                g_latestVersionTag = trim(tag);
+            } else {
+                g_updateState = UpdateState::UpToDate;
+                g_latestVersionTag = trim(tag);
+            }
+        }
+        if (g_mainHwnd) PostMessageW(g_mainHwnd, WM_UPDATE_CHECK_DONE, 0, 0);
+    }).detach();
+}
+
+static void openEditorForNew(Provider p) {
+    commitInlineEdit();
+    bool isZh = (resolvedLang() == AppLang::Zh || resolvedLang() == AppLang::ZhHant);
+    g_draft = VoiceProfile{};
+    g_draft.id = "p-" + std::to_string(GetTickCount64());
+    g_draft.provider = p;
+    g_draft.name = g_cfg.nextDefaultName(p, false, isZh);
+    if (p == Provider::OpenAI) {
+        g_draft.url = "https://api.openai.com/v1/audio/speech";
+        g_draft.model = "gpt-4o-mini-tts";
+        g_draft.voice = "coral";
+    } else if (p == Provider::XAI) {
+        g_draft.url = "https://api.x.ai/v1/tts";
+        g_draft.model = "auto";
+        g_draft.voice = "eve";
+    } else if (p == Provider::Volcengine) {
+        g_draft.url = "";
+        g_draft.model = "doubao-seed-tts-3.0";
+        g_draft.voice = "multi_female_xiaohe_taiwan_v3_uranus_bigtts";
+    } else if (p == Provider::MiniMax) {
+        g_draft.url = "https://api.minimaxi.com/v1/t2a_v2";
+        g_draft.model = "speech-2.8-hd";
+        g_draft.voice = "female-tianmei";
+    } else if (p == Provider::Gemini) {
+        g_draft.url = "";
+        g_draft.model = "gemini-3.8-flash-lite-tts";
+        g_draft.voice = "Kore";
+    } else if (p == Provider::CLI) {
+        g_draft.url = "";
+        g_draft.model = "";
+        g_draft.voice = "";
+        g_draft.command = "";
+    }
+    g_draftIsNew = true;
+    g_editorNotice.clear();
+    {
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        g_cliCatalog = CliVoiceCatalog{};
+        g_cliProbeStatus.clear();
+        g_oaiVoices.clear();
+        g_oaiModels.clear();
+        g_oaiProbeStatus.clear();
+    }
+    g_route = FlyoutRoute::Editor;
+    positionAndShowFlyout(true);
+}
+
+static void openEditorForProfile(const VoiceProfile& p) {
+    commitInlineEdit();
+    g_draft = p;
+    g_draftIsNew = false;
+    g_editorNotice.clear();
+    {
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        g_cliCatalog = CliVoiceCatalog{};
+        g_cliProbeStatus.clear();
+        g_oaiVoices.clear();
+        g_oaiModels.clear();
+        g_oaiProbeStatus.clear();
+    }
+    g_route = FlyoutRoute::Editor;
+    positionAndShowFlyout(true);
+    if (g_draft.provider == Provider::CLI && !trim(g_draft.command).empty()) {
+        triggerCliVoiceProbe(false);
+    }
+}
+
+static std::string providerKeyUrl(Provider p) {
+    switch (p) {
+        case Provider::OpenAI:     return "https://platform.openai.com/api-keys";
+        case Provider::XAI:        return "https://console.x.ai/";
+        case Provider::Volcengine: return "https://console.volcengine.com/speech/service/8";
+        case Provider::MiniMax:    return "https://platform.minimaxi.com/user-center/basic-information/interface-key";
+        case Provider::Gemini:     return "https://aistudio.google.com/apikey";
+        case Provider::CLI:        return "";
+    }
+    return "";
+}
+
+static std::string voiceDisplayLabel(const VoiceProfile& p) {
+    std::string id = (p.provider == Provider::CLI) ? p.effectiveCLIVoice() : trim(p.voice);
+    if (p.provider == Provider::CLI) {
+        if (id.empty()) return L("Default (CLI Built-in)", "默认（命令内置）");
+        std::lock_guard<std::mutex> lk(g_asyncMu);
+        for (const auto& v : g_cliCatalog.voices) {
+            if (v.id == id) return v.name;
+        }
+        return id;
+    }
+    auto search = [&](const std::vector<VoicePreset>& list) -> std::string {
+        for (const auto& vp : list) if (id == vp.id) return vp.label;
+        return "";
+    };
+    std::string found;
+    if (p.provider == Provider::XAI) found = search(grokVoices());
+    else if (p.provider == Provider::OpenAI) found = search(openaiVoices());
+    else if (p.provider == Provider::Gemini) found = search(geminiVoices());
+    else if (p.provider == Provider::Volcengine) {
+        bool isV2 = (toLower(p.model).find("2.0") != std::string::npos);
+        found = search(isV2 ? volcV2Voices() : volcV3Voices());
+    } else if (p.provider == Provider::MiniMax) found = search(minimaxVoices());
+    return !found.empty() ? found : id;
+}
+
+static void showVoicePickerMenu(HWND hwnd) {
+    commitInlineEdit();
+    SuppressHideGuard guard;
+    HMENU m = CreatePopupMenu();
+    std::vector<std::string> ids;
+    auto addItem = [&](HMENU target, const std::string& id, const std::string& label, bool checked) {
+        UINT cmdId = 100 + UINT(ids.size());
+        ids.push_back(id);
+        AppendMenuW(target, MF_STRING | (checked ? MF_CHECKED : 0), cmdId, utf8ToWide(label).c_str());
+    };
+
+    if (g_draft.provider == Provider::CLI) {
+        std::string cur = g_draft.effectiveCLIVoice();
+        addItem(m, "", L("Default (CLI Built-in)", "默认（命令内置）"), cur.empty());
+        CliVoiceCatalog cat;
+        {
+            std::lock_guard<std::mutex> lk(g_asyncMu);
+            cat = g_cliCatalog;
+        }
+        if (!cat.voices.empty()) {
+            AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+            if (!cat.featured.empty()) {
+                for (const auto& fid : cat.featured) {
+                    for (const auto& v : cat.voices) {
+                        if (v.id == fid) {
+                            std::string lbl = v.name + (v.tag.empty() ? "" : (" · " + v.tag));
+                            addItem(m, v.id, lbl, cur == v.id);
+                            break;
+                        }
+                    }
+                }
+                AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+            }
+            if (cat.voices.size() <= 20) {
+                for (const auto& v : cat.voices) {
+                    std::string lbl = v.name + (v.tag.empty() ? "" : (" · " + v.tag));
+                    addItem(m, v.id, lbl, cur == v.id);
+                }
+            } else {
+                // Group into category submenus so 300+ voices stay easy to browse
+                std::vector<std::string> cats;
+                for (const auto& v : cat.voices) {
+                    std::string c = v.category.empty() ? L("Voices", "音色") : v.category;
+                    if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c);
+                }
+                for (const auto& cName : cats) {
+                    HMENU sub = CreatePopupMenu();
+                    int count = 0;
+                    for (const auto& v : cat.voices) {
+                        std::string vc = v.category.empty() ? L("Voices", "音色") : v.category;
+                        if (vc != cName) continue;
+                        std::string lbl = v.name + (v.tag.empty() ? "" : (" · " + v.tag));
+                        addItem(sub, v.id, lbl, cur == v.id);
+                        ++count;
+                    }
+                    std::string subTitle = cName + " (" + std::to_string(count) + ")";
+                    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), utf8ToWide(subTitle).c_str());
+                }
+            }
+        }
+    } else {
+        std::string cur = trim(g_draft.voice);
+        auto addCatalog = [&](const std::vector<VoicePreset>& list) {
+            for (const auto& vp : list) addItem(m, vp.id, vp.label, cur == vp.id);
+        };
+        if (g_draft.provider == Provider::XAI) addCatalog(grokVoices());
+        else if (g_draft.provider == Provider::Gemini) addCatalog(geminiVoices());
+        else if (g_draft.provider == Provider::Volcengine) {
+            bool isV2 = (toLower(g_draft.model).find("2.0") != std::string::npos);
+            addCatalog(isV2 ? volcV2Voices() : volcV3Voices());
+        } else if (g_draft.provider == Provider::MiniMax) addCatalog(minimaxVoices());
+        else if (g_draft.provider == Provider::OpenAI) {
+            std::vector<DiscoveredVoice> probed;
+            { std::lock_guard<std::mutex> lk(g_asyncMu); probed = g_oaiVoices; }
+            if (!probed.empty()) {
+                for (const auto& v : probed) {
+                    std::string lbl = v.name + (v.gender.empty() ? "" : (" · " + v.gender));
+                    addItem(m, v.id, lbl, cur == v.id);
+                }
+                AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+            }
+            addCatalog(openaiVoices());
+        }
+    }
+
+    POINT pt; GetCursorPos(&pt);
+    int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(m);
+    if (pick >= 100 && size_t(pick - 100) < ids.size()) {
+        g_draft.voice = ids[size_t(pick - 100)];
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
 
 static void triggerMainRead() {
     if (g_speech.isSpeaking()) {
@@ -1677,61 +2877,49 @@ static void triggerClipboardRead() {
     }
 }
 
-static void openProfileQuickDialog(HWND parent) {
-    // Clean modal prompt via Windows Shell / config.json helper or quick provider selector
-    HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, L"OpenAI / Localhost (127.0.0.1)");
-    AppendMenuW(m, MF_STRING, 2, L"Grok (xAI) TTS");
-    AppendMenuW(m, MF_STRING, 3, L"Google Gemini 3.8 TTS");
-    AppendMenuW(m, MF_STRING, 4, L"Volcengine Doubao 3.0 / 2.0");
-    AppendMenuW(m, MF_STRING, 5, L"MiniMax / Hailuo Speech");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, 9, LW("Open config.json to edit API keys…", "打开 config.json 编辑 API 密钥…").c_str());
-    POINT pt; GetCursorPos(&pt);
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, parent, nullptr);
-    DestroyMenu(m);
-    if (cmd == 0) return;
-    if (cmd >= 1 && cmd <= 5) {
-        VoiceProfile vp;
-        vp.id = "p-" + std::to_string(GetTickCount64());
-        if (cmd == 1) { vp.provider = Provider::OpenAI; vp.name = "OpenAI / Local"; vp.url = "https://api.openai.com/v1/audio/speech"; vp.model = "gpt-4o-mini-tts"; vp.voice = "coral"; }
-        if (cmd == 2) { vp.provider = Provider::XAI; vp.name = "Grok Voice"; vp.url = "https://api.x.ai/v1/tts"; vp.model = "auto"; vp.voice = "eve"; }
-        if (cmd == 3) { vp.provider = Provider::Gemini; vp.name = "Gemini Voice"; vp.model = "gemini-3.8-flash-lite-tts"; vp.voice = "Kore"; }
-        if (cmd == 4) { vp.provider = Provider::Volcengine; vp.name = "Doubao 3.0"; vp.model = "doubao-seed-tts-3.0"; vp.voice = "multi_female_xiaohe_taiwan_v3_uranus_bigtts"; }
-        if (cmd == 5) { vp.provider = Provider::MiniMax; vp.name = "MiniMax Voice"; vp.url = "https://api.minimaxi.com/v1/t2a_v2"; vp.model = "speech-2.8-hd"; vp.voice = "female-tianmei"; }
-        g_cfg.profiles.push_back(vp);
-        saveConfig();
-    }
-    ShellExecuteW(nullptr, L"open", g_cfgPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-static int computeFlyoutHeight() {
+static int computeFlyoutHeightBase() {
     if (g_route == FlyoutRoute::Home) {
         int h = 52 + (g_notice.empty() ? 0 : 44);
-        h += 22 + int(2 + g_cfg.profiles.size()) * 34 + 12; // Voice card
-        h += 54 + 24;                                      // Trigger key + tip
-        h += 80;                                           // Speed slider card
-        h += 76 + 14;                                      // Footer card
+        h += 22 + int(2 + g_cfg.profiles.size()) * 34 + 12;
+        h += 54 + 24;
+        h += 80;
+        h += 76 + 14;
         return std::min(680, h);
     }
-    if (g_route == FlyoutRoute::Hotkey) return 380;
-    return 370;
+    if (g_route == FlyoutRoute::AddProviders) return 310;
+    if (g_route == FlyoutRoute::Editor) {
+        int rows = 5;
+        if (g_draft.provider == Provider::OpenAI) rows = 6;
+        else if (g_draft.provider == Provider::Volcengine) rows = (toLower(g_draft.model).find("2.0") != std::string::npos) ? 6 : 5;
+        else if (g_draft.provider == Provider::MiniMax) rows = 6;
+        else if (g_draft.provider == Provider::CLI) rows = 4;
+        int extra = g_editorNotice.empty() ? 0 : 34;
+        return 56 + rows * 38 + 18 + 46 + extra;
+    }
+    if (g_route == FlyoutRoute::Hotkey) return 528 + (g_hotkeyStatus.empty() ? 0 : 28);
+    return 396;
 }
 
 static void positionAndShowFlyout(bool show) {
     if (!g_flyoutHwnd) return;
     if (!show) {
+        commitInlineEdit();
+        g_recordingTarget.store(0);
         ShowWindow(g_flyoutHwnd, SW_HIDE);
         KillTimer(g_flyoutHwnd, ID_TIMER_ANIM);
         return;
     }
-    int h = computeFlyoutHeight();
+    UINT dpi = currentDpi(g_flyoutHwnd);
     RECT wa{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    int x = wa.right - kFlyW - 12;
-    int y = wa.bottom - h - 12;
-    SetWindowPos(g_flyoutHwnd, HWND_TOPMOST, x, y, kFlyW, h, SWP_SHOWWINDOW);
+    int w = S(kFlyWBase, dpi);
+    int maxH = std::max(S(320, dpi), int(wa.bottom - wa.top) - S(24, dpi));
+    int h = std::min(maxH, S(computeFlyoutHeightBase(), dpi));
+    int x = wa.right - w - S(12, dpi);
+    int y = wa.bottom - h - S(12, dpi);
+    SetWindowPos(g_flyoutHwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
     SetForegroundWindow(g_flyoutHwnd);
-    if (g_cfg.speed >= 1.30) SetTimer(g_flyoutHwnd, ID_TIMER_ANIM, 25, nullptr);
+    if (g_route == FlyoutRoute::Home && g_cfg.speed >= 1.30) SetTimer(g_flyoutHwnd, ID_TIMER_ANIM, 25, nullptr);
+    else KillTimer(g_flyoutHwnd, ID_TIMER_ANIM);
     InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
 }
 
@@ -1758,13 +2946,17 @@ static void paintFlyout(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
     RECT cr; GetClientRect(hwnd, &cr);
+    UINT dpi = currentDpi(hwnd);
+    auto d = [&](int px) { return S(px, dpi); };
+
     HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP bmp = CreateCompatibleBitmap(hdc, cr.right, cr.bottom);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, std::max(1, int(cr.right)), std::max(1, int(cr.bottom)));
     HGDIOBJ obmp = SelectObject(mem, bmp);
 
     // Studio Emerald Matte Obsidian Palette
     const COLORREF cBg      = RGB(11, 13, 12);
     const COLORREF cCard    = RGB(20, 24, 22);
+    const COLORREF cField   = RGB(28, 34, 31);
     const COLORREF cBorder  = RGB(35, 43, 39);
     const COLORREF cText    = RGB(243, 245, 244);
     const COLORREF cMuted   = RGB(142, 152, 147);
@@ -1775,185 +2967,538 @@ static void paintFlyout(HWND hwnd) {
     FillRect(mem, &cr, bgBr);
     DeleteObject(bgBr);
 
-    HFONT fTitle = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    HFONT fBody  = CreateFontW(-13, 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    HFONT fBold  = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    HFONT fSmall = CreateFontW(-11, 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT fTitle = CreateFontW(-d(15), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT fBody  = CreateFontW(-d(13), 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT fBold  = CreateFontW(-d(13), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT fSmall = CreateFontW(-d(11), 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 
     g_zones.clear();
-    const int pad = 14, cw = kFlyW - pad * 2;
-    int y = 12;
+    const int flyW = cr.right;
+    const int pad = d(14), cw = flyW - pad * 2;
+    int y = d(12);
 
     if (g_route == FlyoutRoute::Home) {
-        drawTextUtf8(mem, "VoxTap", {pad, y, pad + 140, y + 26}, cText, DT_LEFT | DT_VCENTER, fTitle);
-        RECT testRc = {kFlyW - pad - 60, y, kFlyW - pad, y + 26};
-        drawRoundedRect(mem, testRc, 7, RGB(28, 34, 31), cBorder);
+        drawTextUtf8(mem, "VoxTap", {pad, y, pad + d(140), y + d(26)}, cText, DT_LEFT | DT_VCENTER, fTitle);
+        RECT testRc = {flyW - pad - d(62), y, flyW - pad, y + d(26)};
+        drawRoundedRect(mem, testRc, d(7), cField, cBorder);
         drawTextUtf8(mem, g_speech.isSpeaking() ? L("Stop", "停止") : L("Test", "试听"), testRc, cText, DT_CENTER | DT_VCENTER, fSmall);
         g_zones.push_back({testRc, []() {
             if (g_speech.isSpeaking()) g_speech.stop();
             else g_speech.speak(L("VoxTap is ready to use. Enjoy instant read-aloud!", "VoxTap 测试成功，现在可以开始使用了。"), g_cfg.activeProfile());
         }});
-        y += 38;
+        y += d(38);
 
         if (!g_notice.empty()) {
-            RECT nr = {pad, y, pad + cw, y + 36};
-            drawRoundedRect(mem, nr, 10, RGB(34, 28, 22), RGB(90, 66, 36));
-            drawTextUtf8(mem, g_notice, {nr.left + 10, nr.top, nr.right - 10, nr.bottom}, RGB(245, 200, 120), DT_LEFT | DT_VCENTER, fSmall);
-            y += 44;
+            RECT nr = {pad, y, pad + cw, y + d(36)};
+            drawRoundedRect(mem, nr, d(10), RGB(34, 28, 22), RGB(90, 66, 36));
+            drawTextUtf8(mem, g_notice, {nr.left + d(10), nr.top, nr.right - d(10), nr.bottom}, RGB(245, 200, 120), DT_LEFT | DT_VCENTER, fSmall);
+            y += d(44);
         }
 
-        drawTextUtf8(mem, L("Voice Engines", "语音引擎"), {pad + 4, y, pad + cw, y + 18}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
-        y += 20;
+        drawTextUtf8(mem, L("Voice Engines", "语音引擎"), {pad + d(4), y, pad + cw, y + d(18)}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
+        y += d(20);
         int rows = 2 + int(g_cfg.profiles.size());
-        RECT vc = {pad, y, pad + cw, y + rows * 34 + 6};
-        drawRoundedRect(mem, vc, 11, cCard, cBorder);
-        int ry = y + 3;
+        RECT vc = {pad, y, pad + cw, y + rows * d(34) + d(6)};
+        drawRoundedRect(mem, vc, d(11), cCard, cBorder);
+        int ry = y + d(3);
 
         // Row 0: Windows System Voice
         bool sysSel = (g_cfg.activeProfile() == nullptr);
-        RECT r0 = {pad + 4, ry, pad + cw - 4, ry + 34};
+        RECT r0 = {pad + d(4), ry, pad + cw - d(4), ry + d(34)};
         drawTextUtf8(mem, (sysSel ? "\xE2\x97\x89  " : "\xE2\x97\x8B  ") + L("Windows System Voice (Offline)", "Windows 系统语音（免费离线）"),
-                     {r0.left + 10, r0.top, r0.right - 10, r0.bottom}, sysSel ? cAccent : cText, DT_LEFT | DT_VCENTER, fBody);
+                     {r0.left + d(10), r0.top, r0.right - d(10), r0.bottom}, sysSel ? cAccent : cText, DT_LEFT | DT_VCENTER, fBody);
         g_zones.push_back({r0, [hwnd]() { g_cfg.selectedProfileId.clear(); saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); }});
-        ry += 34;
+        ry += d(34);
 
         for (const auto& p : g_cfg.profiles) {
             bool sel = (g_cfg.activeProfile() && g_cfg.activeProfile()->id == p.id);
-            RECT pr = {pad + 4, ry, pad + cw - 4, ry + 34};
+            RECT pr = {pad + d(4), ry, pad + cw - d(38), ry + d(34)};
+            RECT gearR = {pad + cw - d(36), ry + d(3), pad + cw - d(6), ry + d(31)};
             drawTextUtf8(mem, (sel ? "\xE2\x97\x89  " : "\xE2\x97\x8B  ") + p.name,
-                         {pr.left + 10, pr.top, pr.right - 10, pr.bottom}, sel ? cAccent : (p.isReady() ? cText : cMuted), DT_LEFT | DT_VCENTER, fBody);
+                         {pr.left + d(10), pr.top, pr.right - d(4), pr.bottom}, sel ? cAccent : (p.isReady() ? cText : cMuted), DT_LEFT | DT_VCENTER, fBody);
+            drawRoundedRect(mem, gearR, d(7), cField, cBorder);
+            drawTextUtf8(mem, "\xE2\x9A\x99", gearR, cMuted, DT_CENTER | DT_VCENTER, fBody);
             std::string pid = p.id;
+            VoiceProfile copyP = p;
             g_zones.push_back({pr, [hwnd, pid]() { g_cfg.selectedProfileId = pid; saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); }});
-            ry += 34;
+            g_zones.push_back({gearR, [copyP]() { openEditorForProfile(copyP); }});
+            ry += d(34);
         }
 
-        RECT addR = {pad + 4, ry, pad + cw - 4, ry + 34};
+        RECT addR = {pad + d(4), ry, pad + cw - d(4), ry + d(34)};
         drawTextUtf8(mem, "+  " + L("Add Voice Engine", "添加语音引擎"),
-                     {addR.left + 10, addR.top, addR.right - 10, addR.bottom}, cAccent, DT_LEFT | DT_VCENTER, fBody);
-        g_zones.push_back({addR, [hwnd]() { openProfileQuickDialog(hwnd); loadConfig(); positionAndShowFlyout(true); }});
-        y = vc.bottom + 10;
+                     {addR.left + d(10), addR.top, addR.right - d(24), addR.bottom}, cAccent, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, "\xE2\x80\xBA", {addR.right - d(24), addR.top, addR.right - d(8), addR.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
+        g_zones.push_back({addR, []() { g_route = FlyoutRoute::AddProviders; positionAndShowFlyout(true); }});
+        y = vc.bottom + d(10);
 
         // Trigger Key card
-        RECT hc = {pad, y, pad + cw, y + 42};
-        drawRoundedRect(mem, hc, 11, cCard, cBorder);
-        drawTextUtf8(mem, L("Trigger Key", "触发键"), {hc.left + 12, hc.top, hc.left + 110, hc.bottom}, cText, DT_LEFT | DT_VCENTER, fBold);
-        drawTextUtf8(mem, hotkeyDisplay() + "  \xE2\x80\xBA", {hc.left + 110, hc.top, hc.right - 12, hc.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
-        g_zones.push_back({hc, []() { g_route = FlyoutRoute::Hotkey; positionAndShowFlyout(true); }});
-        y = hc.bottom + 6;
+        RECT hc = {pad, y, pad + cw, y + d(42)};
+        drawRoundedRect(mem, hc, d(11), cCard, cBorder);
+        drawTextUtf8(mem, L("Trigger Key", "触发键"), {hc.left + d(12), hc.top, hc.left + d(110), hc.bottom}, cText, DT_LEFT | DT_VCENTER, fBold);
+        drawTextUtf8(mem, hotkeyDisplay() + "  \xE2\x80\xBA", {hc.left + d(110), hc.top, hc.right - d(12), hc.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
+        g_zones.push_back({hc, []() { g_hotkeyStatus.clear(); g_recordingTarget.store(0); g_route = FlyoutRoute::Hotkey; positionAndShowFlyout(true); }});
+        y = hc.bottom + d(6);
 
         drawTextUtf8(mem, L("Select text, then tap trigger key to read.", "用法：选中文字后轻点触发键朗读（再按停止）"),
-                     {pad + 4, y, pad + cw - 4, y + 16}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
-        y += 22;
+                     {pad + d(4), y, pad + cw - d(4), y + d(16)}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
+        y += d(22);
 
         // Interactive Studio Emerald Speed Slider
-        RECT sc = {pad, y, pad + cw, y + 70};
-        drawRoundedRect(mem, sc, 11, cCard, cBorder);
+        RECT sc = {pad, y, pad + cw, y + d(70)};
+        drawRoundedRect(mem, sc, d(11), cCard, cBorder);
         bool isMax = (g_cfg.speed >= 1.999);
-        drawTextUtf8(mem, L("Reading Speed", "朗读语速"), {sc.left + 12, sc.top + 8, sc.left + 150, sc.top + 28}, cText, DT_LEFT | DT_VCENTER, fBold);
-        drawTextUtf8(mem, formatSpeed(g_cfg.speed), {sc.right - 90, sc.top + 8, sc.right - 12, sc.top + 28}, isMax ? cOver : cAccent, DT_RIGHT | DT_VCENTER, fBold);
+        drawTextUtf8(mem, L("Reading Speed", "朗读语速"), {sc.left + d(12), sc.top + d(8), sc.left + d(150), sc.top + d(28)}, cText, DT_LEFT | DT_VCENTER, fBold);
+        drawTextUtf8(mem, formatSpeed(g_cfg.speed), {sc.right - d(90), sc.top + d(8), sc.right - d(12), sc.top + d(28)}, isMax ? cOver : cAccent, DT_RIGHT | DT_VCENTER, fBold);
 
-        g_sliderRect = {sc.left + 14, sc.top + 38, sc.right - 14, sc.top + 56};
-        drawRoundedRect(mem, g_sliderRect, 9, RGB(30, 36, 33), cBorder);
+        g_sliderRect = {sc.left + d(14), sc.top + d(38), sc.right - d(14), sc.top + d(56)};
+        drawRoundedRect(mem, g_sliderRect, d(9), RGB(30, 36, 33), cBorder);
         double frac = std::max(0.0, std::min(1.0, g_cfg.speed - 1.0));
-        int fillW = std::max(18, int(std::lround(frac * (g_sliderRect.right - g_sliderRect.left))));
+        int fillW = std::max(d(18), int(std::lround(frac * (g_sliderRect.right - g_sliderRect.left))));
         RECT fillR = {g_sliderRect.left, g_sliderRect.top, g_sliderRect.left + fillW, g_sliderRect.bottom};
-        drawRoundedRect(mem, fillR, 9, isMax ? cOver : cAccent, isMax ? cOver : cAccent);
+        drawRoundedRect(mem, fillR, d(9), isMax ? cOver : cAccent, isMax ? cOver : cAccent);
 
-        if (g_cfg.speed >= 1.30 && fillW > 36) {
+        if (g_cfg.speed >= 1.30 && fillW > d(36)) {
             const char* glyphs[3] = {"\xE2\x99\xAA", "\xE2\x99\xAB", "\xE2\x99\xAC"};
             double spd = isMax ? 140.0 : (30.0 + (g_cfg.speed - 1.30) * 140.0);
-            int span = std::max(24, fillW - 20);
+            int span = std::max(d(24), fillW - d(20));
             for (int i = 0; i < 5; ++i) {
-                int gx = g_sliderRect.left + 6 + int(std::fmod(i * 41.0 + g_animPhase * spd, double(span)));
-                int gy = g_sliderRect.top + 1 + int(std::sin(g_animPhase * 4.0 + i) * 2.0);
-                drawTextUtf8(mem, glyphs[i % 3], {gx, gy, gx + 14, gy + 16}, RGB(255, 255, 255), DT_LEFT | DT_VCENTER, fSmall);
+                int gx = g_sliderRect.left + d(6) + int(std::fmod(i * d(41) + g_animPhase * spd, double(span)));
+                int gy = g_sliderRect.top + d(1) + int(std::sin(g_animPhase * 4.0 + i) * d(2));
+                drawTextUtf8(mem, glyphs[i % 3], {gx, gy, gx + d(14), gy + d(16)}, RGB(255, 255, 255), DT_LEFT | DT_VCENTER, fSmall);
             }
         }
-        int tx = g_sliderRect.left + int(std::lround(frac * (g_sliderRect.right - g_sliderRect.left - 18))) + 9;
+        int tx = g_sliderRect.left + int(std::lround(frac * (g_sliderRect.right - g_sliderRect.left - d(18)))) + d(9);
         int ty = (g_sliderRect.top + g_sliderRect.bottom) / 2;
-        drawRoundedRect(mem, {tx - 10, ty - 10, tx + 10, ty + 10}, 10, RGB(255, 255, 255), RGB(20, 20, 20));
-        y = sc.bottom + 10;
+        drawRoundedRect(mem, {tx - d(10), ty - d(10), tx + d(10), ty + d(10)}, d(10), RGB(255, 255, 255), RGB(20, 20, 20));
+        y = sc.bottom + d(10);
 
         // Footer Card
-        RECT fc = {pad, y, pad + cw, y + 72};
-        drawRoundedRect(mem, fc, 11, cCard, cBorder);
-        RECT moreR = {fc.left + 4, fc.top + 2, fc.right - 4, fc.top + 36};
-        drawTextUtf8(mem, L("More Settings", "更多设置"), {moreR.left + 10, moreR.top, moreR.right - 24, moreR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
-        drawTextUtf8(mem, "\xE2\x80\xBA", {moreR.right - 24, moreR.top, moreR.right - 8, moreR.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
+        RECT fc = {pad, y, pad + cw, y + d(72)};
+        drawRoundedRect(mem, fc, d(11), cCard, cBorder);
+        RECT moreR = {fc.left + d(4), fc.top + d(2), fc.right - d(4), fc.top + d(36)};
+        drawTextUtf8(mem, L("More Settings", "更多设置"), {moreR.left + d(10), moreR.top, moreR.right - d(24), moreR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, "\xE2\x80\xBA", {moreR.right - d(24), moreR.top, moreR.right - d(8), moreR.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
         g_zones.push_back({moreR, []() { g_route = FlyoutRoute::More; positionAndShowFlyout(true); }});
 
-        RECT quitR = {fc.left + 4, fc.top + 36, fc.right - 4, fc.top + 70};
-        drawTextUtf8(mem, L("Quit VoxTap", "退出 VoxTap"), {quitR.left + 10, quitR.top, quitR.right - 10, quitR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+        RECT quitR = {fc.left + d(4), fc.top + d(36), fc.right - d(4), fc.top + d(70)};
+        drawTextUtf8(mem, L("Quit VoxTap", "退出 VoxTap"), {quitR.left + d(10), quitR.top, quitR.right - d(10), quitR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
         g_zones.push_back({quitR, []() { PostQuitMessage(0); }});
-    } else if (g_route == FlyoutRoute::Hotkey) {
-        RECT backR = {pad, y, pad + 72, y + 26};
-        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
-        drawTextUtf8(mem, L("Trigger Key", "触发键设置"), {pad + 72, y, kFlyW - pad - 72, y + 26}, cText, DT_CENTER | DT_VCENTER, fBold);
-        g_zones.push_back({backR, []() { g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
-        y += 40;
 
-        RECT mc = {pad, y, pad + cw, y + 4 * 36 + 8};
-        drawRoundedRect(mem, mc, 11, cCard, cBorder);
+    } else if (g_route == FlyoutRoute::AddProviders) {
+        RECT backR = {pad, y, pad + d(76), y + d(26)};
+        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, L("Add Voice Engine", "添加语音引擎"), {pad + d(76), y, flyW - pad - d(76), y + d(26)}, cText, DT_CENTER | DT_VCENTER, fBold);
+        g_zones.push_back({backR, []() { g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
+        y += d(38);
+
+        struct ProvItem { Provider p; std::string title; std::string sub; };
+        std::vector<ProvItem> items = {
+            {Provider::XAI,        "Grok (xAI) TTS", "5 Voices \xC2\xB7 /v1/tts"},
+            {Provider::Gemini,     "Google Gemini 3.8 TTS", "30 Voices \xC2\xB7 Free Tier"},
+            {Provider::Volcengine, L("Volcengine Doubao 3.0 / 2.0", "火山引擎 · 豆包 3.0 / 2.0"), "Seed-TTS Streaming"},
+            {Provider::OpenAI,     L("OpenAI / SiliconFlow / Local", "OpenAI / 硅基流动 / 本地"), "/v1/audio/speech"},
+            {Provider::MiniMax,    L("MiniMax / Hailuo Speech", "海螺语音 · MiniMax"), "speech-2.8-hd"},
+            {Provider::CLI,        L("Custom Local Command Pipe", "自定义本地命令管道"), "stdin UTF-8 \xE2\x86\x92 PCM"},
+        };
+        RECT card = {pad, y, pad + cw, y + int(items.size()) * d(40) + d(8)};
+        drawRoundedRect(mem, card, d(11), cCard, cBorder);
+        int ry = y + d(4);
+        for (const auto& it : items) {
+            RECT r = {pad + d(4), ry, pad + cw - d(4), ry + d(40)};
+            drawTextUtf8(mem, it.title, {r.left + d(12), r.top + d(3), r.right - d(24), r.top + d(21)}, cText, DT_LEFT | DT_VCENTER, fBold);
+            drawTextUtf8(mem, it.sub,   {r.left + d(12), r.top + d(21), r.right - d(24), r.bottom - d(2)}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
+            drawTextUtf8(mem, "\xE2\x80\xBA", {r.right - d(22), r.top, r.right - d(8), r.bottom}, cMuted, DT_RIGHT | DT_VCENTER, fBody);
+            Provider pv = it.p;
+            g_zones.push_back({r, [pv]() { openEditorForNew(pv); }});
+            ry += d(40);
+        }
+
+    } else if (g_route == FlyoutRoute::Editor) {
+        RECT backR = {pad, y, pad + d(72), y + d(26)};
+        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, g_draftIsNew ? L("Add Voice Engine", "添加语音引擎") : L("Edit Engine", "编辑引擎"),
+                     {pad + d(72), y, flyW - pad - d(72), y + d(26)}, cText, DT_CENTER | DT_VCENTER, fBold);
+        RECT saveR = {flyW - pad - d(62), y, flyW - pad, y + d(26)};
+        drawRoundedRect(mem, saveR, d(7), cAccent, cAccent);
+        drawTextUtf8(mem, L("Save", "保存"), saveR, RGB(11, 13, 12), DT_CENTER | DT_VCENTER, fBold);
+        g_zones.push_back({backR, []() { commitInlineEdit(); g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
+        g_zones.push_back({saveR, [hwnd]() {
+            commitInlineEdit();
+            if (trim(g_draft.name).empty()) {
+                bool isZh = (resolvedLang() == AppLang::Zh || resolvedLang() == AppLang::ZhHant);
+                g_draft.name = g_cfg.nextDefaultName(g_draft.provider, toLower(g_draft.model).find("2.0") != std::string::npos, isZh);
+            }
+            if (!g_draft.isReady()) {
+                g_editorNotice = L("Please fill required Key / URL / Command first.", "请先填写必填的密钥 / 地址 / 命令");
+                positionAndShowFlyout(true);
+                return;
+            }
+            if (g_draftIsNew) {
+                g_cfg.profiles.push_back(g_draft);
+            } else {
+                bool replaced = false;
+                for (auto& p : g_cfg.profiles) {
+                    if (p.id == g_draft.id) { p = g_draft; replaced = true; break; }
+                }
+                if (!replaced) g_cfg.profiles.push_back(g_draft);
+            }
+            g_cfg.selectedProfileId = g_draft.id;
+            saveConfig();
+            g_route = FlyoutRoute::Home;
+            positionAndShowFlyout(true);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }});
+        y += d(38);
+
+        if (!g_editorNotice.empty()) {
+            RECT nr = {pad, y, pad + cw, y + d(28)};
+            drawRoundedRect(mem, nr, d(8), RGB(34, 28, 22), RGB(90, 66, 36));
+            drawTextUtf8(mem, g_editorNotice, {nr.left + d(8), nr.top, nr.right - d(8), nr.bottom}, RGB(245, 200, 120), DT_LEFT | DT_VCENTER, fSmall);
+            y += d(34);
+        }
+
+        // Collect editor rows dynamically by provider
+        struct EdRow {
+            std::string label;
+            std::string value;
+            std::string editField; // non-empty => click to inline edit
+            std::string actionBtn; // optional right mini-button text
+            std::function<void()> onRowClick;
+            std::function<void()> onBtnClick;
+        };
+        std::vector<EdRow> rows;
+
+        rows.push_back({L("Name", "名称"), g_draft.name, "name", "", nullptr, nullptr});
+
+        if (g_draft.provider == Provider::OpenAI) {
+            std::string st; { std::lock_guard<std::mutex> lk(g_asyncMu); st = g_oaiProbeStatus; }
+            rows.push_back({L("Endpoint URL", "接口地址"), g_draft.url, "url", L("Preset\xE2\x96\xBE", "预设\xE2\x96\xBE"), nullptr, [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                HMENU m = CreatePopupMenu();
+                AppendMenuW(m, MF_STRING, 1, L"OpenAI (api.openai.com)");
+                AppendMenuW(m, MF_STRING, 2, L"SiliconFlow (api.siliconflow.cn)");
+                AppendMenuW(m, MF_STRING, 3, L"Local Kokoro (127.0.0.1:8880)");
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick == 1) { g_draft.url = "https://api.openai.com/v1/audio/speech"; g_draft.model = "gpt-4o-mini-tts"; g_draft.voice = "coral"; }
+                else if (pick == 2) { g_draft.url = "https://api.siliconflow.cn/v1/audio/speech"; g_draft.model = "FunAudioLLM/CosyVoice2-0.5B"; g_draft.voice = "FunAudioLLM/CosyVoice2-0.5B:alex"; }
+                else if (pick == 3) { g_draft.url = "http://127.0.0.1:8880/v1/audio/speech"; g_draft.model = "kokoro"; g_draft.voice = "zf_xiaobei"; }
+                if (pick > 0) InvalidateRect(hwnd, nullptr, FALSE);
+            }});
+            rows.push_back({L("API Key", "API 密钥"), maskSecret(g_draft.apiKey), "apiKey", "", nullptr, nullptr});
+            rows.push_back({L("Model", "模型"), g_draft.model, "model", L("\xE2\x86\xBB Probe", "\xE2\x86\xBB 探测"), nullptr, []() { commitInlineEdit(); triggerOpenAIProbe(); }});
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft) + (st.empty() ? "" : (" [" + st + "]")), "", "\xE2\x96\xBE", [hwnd]() { showVoicePickerMenu(hwnd); }, [hwnd]() { showVoicePickerMenu(hwnd); }});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.voice, "voice", "", nullptr, nullptr});
+
+        } else if (g_draft.provider == Provider::XAI) {
+            rows.push_back({L("API Key", "API 密钥"), maskSecret(g_draft.apiKey), "apiKey", "", nullptr, nullptr});
+            rows.push_back({L("Language", "语言"), trim(g_draft.model).empty() ? "auto" : g_draft.model, "", "\xE2\x96\xBE", [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                const char* langs[] = {"auto", "zh", "en", "ja", "ko", "es", "fr", "de", "pt", "ru"};
+                HMENU m = CreatePopupMenu();
+                for (int i = 0; i < 10; ++i) AppendMenuW(m, MF_STRING | (g_draft.model == langs[i] ? MF_CHECKED : 0), i + 1, utf8ToWide(langs[i]).c_str());
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick >= 1 && pick <= 10) { g_draft.model = langs[pick - 1]; InvalidateRect(hwnd, nullptr, FALSE); }
+            }, nullptr});
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft), "", "\xE2\x96\xBE", [hwnd]() { showVoicePickerMenu(hwnd); }, nullptr});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.voice, "voice", "", nullptr, nullptr});
+
+        } else if (g_draft.provider == Provider::Volcengine) {
+            bool isV2 = (toLower(g_draft.model).find("2.0") != std::string::npos);
+            rows.push_back({L("Model", "版本"), isV2 ? "Doubao 2.0 (seed-tts-2.0)" : "Doubao 3.0 (doubao-seed-tts-3.0)", "", "\xE2\x96\xBE", [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                HMENU m = CreatePopupMenu();
+                bool v2 = (toLower(g_draft.model).find("2.0") != std::string::npos);
+                AppendMenuW(m, MF_STRING | (!v2 ? MF_CHECKED : 0), 1, L"Doubao 3.0 (doubao-seed-tts-3.0)");
+                AppendMenuW(m, MF_STRING | (v2 ? MF_CHECKED : 0), 2, L"Doubao 2.0 (seed-tts-2.0)");
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick == 1) { g_draft.model = "doubao-seed-tts-3.0"; g_draft.voice = "multi_female_xiaohe_taiwan_v3_uranus_bigtts"; positionAndShowFlyout(true); }
+                else if (pick == 2) { g_draft.model = "seed-tts-2.0"; g_draft.voice = "zh_female_tianmeitaozi_uranus_bigtts"; positionAndShowFlyout(true); }
+            }, nullptr});
+            rows.push_back({L("API Key", "API 密钥"), maskSecret(g_draft.apiKey), "apiKey", "", nullptr, nullptr});
+            if (isV2) {
+                rows.push_back({"App ID", g_draft.appId.empty() ? L("Optional", "可选（单 Key 可留空）") : g_draft.appId, "appId", "", nullptr, nullptr});
+            }
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft), "", "\xE2\x96\xBE", [hwnd]() { showVoicePickerMenu(hwnd); }, nullptr});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.voice, "voice", "", nullptr, nullptr});
+
+        } else if (g_draft.provider == Provider::MiniMax) {
+            bool isGlobal = (toLower(g_draft.url).find("minimax.io") != std::string::npos);
+            rows.push_back({L("Endpoint URL", "节点"), isGlobal ? "Global (api.minimax.io)" : "China (api.minimaxi.com)", "", "\xE2\x96\xBE", [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                HMENU m = CreatePopupMenu();
+                bool gl = (toLower(g_draft.url).find("minimax.io") != std::string::npos);
+                AppendMenuW(m, MF_STRING | (!gl ? MF_CHECKED : 0), 1, L"China (api.minimaxi.com)");
+                AppendMenuW(m, MF_STRING | (gl ? MF_CHECKED : 0), 2, L"Global (api.minimax.io)");
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick == 1) { g_draft.url = "https://api.minimaxi.com/v1/t2a_v2"; InvalidateRect(hwnd, nullptr, FALSE); }
+                else if (pick == 2) { g_draft.url = "https://api.minimax.io/v1/t2a_v2"; InvalidateRect(hwnd, nullptr, FALSE); }
+            }, nullptr});
+            rows.push_back({L("API Key", "API 密钥"), maskSecret(g_draft.apiKey), "apiKey", "", nullptr, nullptr});
+            rows.push_back({L("Model", "模型"), g_draft.model, "", "\xE2\x96\xBE", [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                const char* ms[] = {"speech-2.8-hd", "speech-2.8-turbo", "speech-02-hd", "speech-02-turbo"};
+                HMENU m = CreatePopupMenu();
+                for (int i = 0; i < 4; ++i) AppendMenuW(m, MF_STRING | (g_draft.model == ms[i] ? MF_CHECKED : 0), i + 1, utf8ToWide(ms[i]).c_str());
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick >= 1 && pick <= 4) { g_draft.model = ms[pick - 1]; InvalidateRect(hwnd, nullptr, FALSE); }
+            }, nullptr});
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft), "", "\xE2\x96\xBE", [hwnd]() { showVoicePickerMenu(hwnd); }, nullptr});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.voice, "voice", "", nullptr, nullptr});
+
+        } else if (g_draft.provider == Provider::Gemini) {
+            rows.push_back({L("API Key", "API 密钥"), maskSecret(g_draft.apiKey), "apiKey", "", nullptr, nullptr});
+            rows.push_back({L("Model", "模型"), g_draft.model, "", "\xE2\x96\xBE", [hwnd]() {
+                commitInlineEdit(); SuppressHideGuard g;
+                const char* ms[] = {"gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"};
+                HMENU m = CreatePopupMenu();
+                for (int i = 0; i < 3; ++i) AppendMenuW(m, MF_STRING | (g_draft.model == ms[i] ? MF_CHECKED : 0), i + 1, utf8ToWide(ms[i]).c_str());
+                POINT pt; GetCursorPos(&pt);
+                int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(m);
+                if (pick >= 1 && pick <= 3) { g_draft.model = ms[pick - 1]; InvalidateRect(hwnd, nullptr, FALSE); }
+            }, nullptr});
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft), "", "\xE2\x96\xBE", [hwnd]() { showVoicePickerMenu(hwnd); }, nullptr});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.voice, "voice", "", nullptr, nullptr});
+
+        } else if (g_draft.provider == Provider::CLI) {
+            std::string cliSt;
+            { std::lock_guard<std::mutex> lk(g_asyncMu); cliSt = g_cliProbeStatus; }
+            rows.push_back({L("Command", "命令"), g_draft.command.empty() ? L("Click to enter command…", "点击输入本地命令路径…") : g_draft.command, "command", "", nullptr, nullptr});
+            rows.push_back({L("Voice", "音色"), voiceDisplayLabel(g_draft) + (cliSt.empty() ? "" : (" (" + cliSt + ")")), "", L("\xE2\x86\xBB Sync Voices", "\xE2\x86\xBB 同步音色"),
+                            [hwnd]() { showVoicePickerMenu(hwnd); },
+                            []() { commitInlineEdit(); triggerCliVoiceProbe(true); }});
+            rows.push_back({L("Voice ID", "音色 ID"), g_draft.effectiveCLIVoice().empty() ? L("Optional (VOXTAP_VOICE)", "可选（透传 VOXTAP_VOICE）") : g_draft.effectiveCLIVoice(), "voice", "", nullptr, nullptr});
+        }
+
+        RECT card = {pad, y, pad + cw, y + int(rows.size()) * d(38) + d(8)};
+        drawRoundedRect(mem, card, d(11), cCard, cBorder);
+        int ry = y + d(4);
+        const int labelW = d(86);
+        for (const auto& row : rows) {
+            RECT r = {pad + d(4), ry, pad + cw - d(4), ry + d(38)};
+            drawTextUtf8(mem, row.label, {r.left + d(10), r.top, r.left + labelW, r.bottom}, cMuted, DT_LEFT | DT_VCENTER, fSmall);
+            int rightLimit = r.right - d(8);
+            if (!row.actionBtn.empty() && row.onBtnClick) {
+                int bw = (row.actionBtn.size() > 4) ? d(78) : d(26);
+                RECT btnR = {r.right - bw - d(6), r.top + d(6), r.right - d(6), r.bottom - d(6)};
+                drawRoundedRect(mem, btnR, d(6), cField, cBorder);
+                drawTextUtf8(mem, row.actionBtn, btnR, cAccent, DT_CENTER | DT_VCENTER, fSmall);
+                g_zones.push_back({btnR, row.onBtnClick});
+                rightLimit = btnR.left - d(6);
+            }
+            RECT valR = {r.left + labelW + d(2), r.top + d(4), rightLimit, r.bottom - d(4)};
+            bool isEditing = (!row.editField.empty() && g_activeEditField == row.editField);
+            if (!isEditing) {
+                if (!row.editField.empty()) drawRoundedRect(mem, valR, d(6), cField, cBorder);
+                std::string disp = row.value.empty() ? L("Click to edit…", "点击输入…") : row.value;
+                COLORREF vc = row.value.empty() ? cMuted : (!row.editField.empty() ? cText : cAccent);
+                drawTextUtf8(mem, disp, {valR.left + d(8), valR.top, valR.right - d(6), valR.bottom}, vc, DT_LEFT | DT_VCENTER, fBody);
+            }
+            if (!row.editField.empty()) {
+                std::string ef = row.editField;
+                g_zones.push_back({valR, [ef, valR, dpi]() { beginInlineEdit(ef, valR, dpi); }});
+            } else if (row.onRowClick) {
+                g_zones.push_back({valR, row.onRowClick});
+            }
+            ry += d(38);
+        }
+        y = card.bottom + d(12);
+
+        // Bottom editor actions: Test, Get Key, Delete
+        int btnH = d(32);
+        int bx = pad;
+        RECT testBtn = {bx, y, bx + d(76), y + btnH};
+        drawRoundedRect(mem, testBtn, d(8), cField, cBorder);
+        drawTextUtf8(mem, g_speech.isSpeaking() ? L("Stop", "停止") : L("Test", "试听"), testBtn, cText, DT_CENTER | DT_VCENTER, fSmall);
+        g_zones.push_back({testBtn, []() {
+            commitInlineEdit();
+            if (g_speech.isSpeaking()) { g_speech.stop(); return; }
+            if (!g_draft.isReady()) {
+                g_editorNotice = L("Fill required fields before testing.", "请先填写必填项再试听");
+                positionAndShowFlyout(true);
+                return;
+            }
+            g_editorNotice.clear();
+            g_speech.speak(L("VoxTap voice test succeeded!", "VoxTap 音色试听测试成功。"), &g_draft);
+        }});
+        bx = testBtn.right + d(8);
+
+        std::string keyUrl = providerKeyUrl(g_draft.provider);
+        if (!keyUrl.empty()) {
+            RECT keyBtn = {bx, y, bx + d(96), y + btnH};
+            drawRoundedRect(mem, keyBtn, d(8), cField, cBorder);
+            drawTextUtf8(mem, L("Get Key\xE2\x86\x97", "获取 Key\xE2\x86\x97"), keyBtn, cAccent, DT_CENTER | DT_VCENTER, fSmall);
+            g_zones.push_back({keyBtn, [keyUrl]() { ShellExecuteW(nullptr, L"open", utf8ToWide(keyUrl).c_str(), nullptr, nullptr, SW_SHOWNORMAL); }});
+        }
+
+        if (!g_draftIsNew) {
+            RECT delBtn = {pad + cw - d(76), y, pad + cw, y + btnH};
+            drawRoundedRect(mem, delBtn, d(8), RGB(44, 22, 24), RGB(110, 42, 46));
+            drawTextUtf8(mem, L("Delete", "删除"), delBtn, cOver, DT_CENTER | DT_VCENTER, fSmall);
+            g_zones.push_back({delBtn, []() {
+                cancelInlineEdit();
+                std::string delId = g_draft.id;
+                g_cfg.profiles.erase(
+                    std::remove_if(g_cfg.profiles.begin(), g_cfg.profiles.end(), [&](const VoiceProfile& vp) { return vp.id == delId; }),
+                    g_cfg.profiles.end());
+                if (g_cfg.selectedProfileId == delId) g_cfg.selectedProfileId.clear();
+                saveConfig();
+                g_route = FlyoutRoute::Home;
+                positionAndShowFlyout(true);
+            }});
+        }
+
+    } else if (g_route == FlyoutRoute::Hotkey) {
+        RECT backR = {pad, y, pad + d(72), y + d(26)};
+        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, L("Trigger Key", "触发键设置"), {pad + d(72), y, flyW - pad - d(72), y + d(26)}, cText, DT_CENTER | DT_VCENTER, fBold);
+        g_zones.push_back({backR, []() { g_recordingTarget.store(0); g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
+        y += d(38);
+
+        // Unified Shortcut Recorder box (F1-F20 or multi-key combo)
+        bool recMain = (g_recordingTarget.load() == 1);
+        RECT recR = {pad, y, pad + cw - (g_cfg.hasCustomCombo ? d(34) : 0), y + d(36)};
+        drawRoundedRect(mem, recR, d(10), recMain ? RGB(20, 42, 34) : cCard, recMain ? cAccent : cBorder);
+        std::string recLabel;
+        if (recMain) {
+            recLabel = L("Listening\xE2\x80\xA6 press key or combo (Esc to cancel)", "正在监听…请按单键或组合键（Esc 取消）");
+        } else if (g_cfg.hotkeyMode == "combo" && g_cfg.hotkeyCombo.valid()) {
+            recLabel = L("Custom: ", "自定义：") + formatKeyCombo(g_cfg.hotkeyCombo);
+        } else {
+            recLabel = L("Click & press single key or shortcut\xE2\x80\xA6", "点击此处按下单键或组合快捷键…");
+        }
+        drawTextUtf8(mem, recLabel, {recR.left + d(12), recR.top, recR.right - d(10), recR.bottom},
+                     (recMain || g_cfg.hotkeyMode == "combo") ? cAccent : cMuted, DT_LEFT | DT_VCENTER, fSmall);
+        g_zones.push_back({recR, [hwnd]() {
+            g_hotkeyStatus.clear();
+            g_recordingTarget.store(g_recordingTarget.load() == 1 ? 0 : 1);
+            SetFocus(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }});
+        if (g_cfg.hasCustomCombo) {
+            RECT clrR = {recR.right + d(6), y, pad + cw, y + d(36)};
+            drawRoundedRect(mem, clrR, d(10), cCard, cBorder);
+            drawTextUtf8(mem, "\xC3\x97", clrR, cMuted, DT_CENTER | DT_VCENTER, fBold);
+            g_zones.push_back({clrR, [hwnd]() {
+                g_cfg.hasCustomCombo = false;
+                g_cfg.hotkeyMode = "singleTap";
+                g_recordingTarget.store(0);
+                saveConfig(); syncHotkeys();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }});
+        }
+        y += d(44);
+
+        if (!g_hotkeyStatus.empty()) {
+            drawTextUtf8(mem, g_hotkeyStatus, {pad + d(4), y, pad + cw - d(4), y + d(20)}, RGB(245, 200, 120), DT_LEFT | DT_VCENTER, fSmall);
+            y += d(26);
+        }
+
+        // Single-tap modifier card
+        RECT mc = {pad, y, pad + cw, y + 4 * d(34) + d(8)};
+        drawRoundedRect(mem, mc, d(11), cCard, cBorder);
         const char* mods[4] = {"control", "alt", "shift", "win"};
         const char* titles[4] = {"Control", "Alt", "Shift", "Win"};
         for (int i = 0; i < 4; ++i) {
-            RECT r = {pad + 4, y + 4 + i * 36, pad + cw - 4, y + 4 + (i + 1) * 36};
+            RECT r = {pad + d(4), y + d(4) + i * d(34), pad + cw - d(4), y + d(4) + (i + 1) * d(34)};
             bool active = (g_cfg.hotkeyMode == "singleTap" && g_cfg.hotkeyMod == mods[i]);
-            drawTextUtf8(mem, titles[i], {r.left + 12, r.top, r.right - 36, r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
-            if (active) drawTextUtf8(mem, "\xE2\x9C\x93", {r.right - 32, r.top, r.right - 10, r.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBold);
+            drawTextUtf8(mem, titles[i], {r.left + d(12), r.top, r.right - d(36), r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+            if (active) drawTextUtf8(mem, "\xE2\x9C\x93", {r.right - d(32), r.top, r.right - d(10), r.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBold);
             std::string mk = mods[i];
             g_zones.push_back({r, [hwnd, mk]() {
+                g_recordingTarget.store(0);
                 g_cfg.hotkeyMode = "singleTap"; g_cfg.hotkeyMod = mk; saveConfig(); syncHotkeys(); InvalidateRect(hwnd, nullptr, FALSE);
             }});
         }
-        y = mc.bottom + 12;
+        y = mc.bottom + d(10);
 
-        RECT sc = {pad, y, pad + cw, y + 3 * 34 + 8};
-        drawRoundedRect(mem, sc, 11, cCard, cBorder);
+        // Key side card
+        RECT sc = {pad, y, pad + cw, y + 3 * d(32) + d(8)};
+        drawRoundedRect(mem, sc, d(11), cCard, cBorder);
         const char* sides[3] = {"both", "left", "right"};
         std::string stitles[3] = {L("Either Side", "左右均可"), L("Left Only", "仅左键"), L("Right Only", "仅右键")};
         for (int i = 0; i < 3; ++i) {
-            RECT r = {pad + 4, y + 4 + i * 34, pad + cw - 4, y + 4 + (i + 1) * 34};
+            RECT r = {pad + d(4), y + d(4) + i * d(32), pad + cw - d(4), y + d(4) + (i + 1) * d(32)};
             bool active = (g_cfg.hotkeySide == sides[i]);
-            drawTextUtf8(mem, stitles[i], {r.left + 12, r.top, r.right - 36, r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
-            if (active) drawTextUtf8(mem, "\xE2\x9C\x93", {r.right - 32, r.top, r.right - 10, r.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBold);
+            drawTextUtf8(mem, stitles[i], {r.left + d(12), r.top, r.right - d(36), r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+            if (active) drawTextUtf8(mem, "\xE2\x9C\x93", {r.right - d(32), r.top, r.right - d(10), r.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBold);
             std::string sk = sides[i];
             g_zones.push_back({r, [hwnd, sk]() { g_cfg.hotkeySide = sk; saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); }});
         }
-        y = sc.bottom + 12;
+        y = sc.bottom + d(10);
 
-        RECT relayR = {pad, y, pad + cw, y + 38};
-        drawRoundedRect(mem, relayR, 11, cCard, cBorder);
-        drawTextUtf8(mem, L("Fresh copy relay (Ctrl+C -> tap in 8s)", "复制后 8 秒内按键直接朗读"),
-                     {relayR.left + 12, relayR.top, relayR.right - 48, relayR.bottom}, cText, DT_LEFT | DT_VCENTER, fSmall);
+        // Fresh Copy Relay + Dedicated Clipboard Shortcut
+        RECT clipCard = {pad, y, pad + cw, y + d(76)};
+        drawRoundedRect(mem, clipCard, d(11), cCard, cBorder);
+        RECT relayR = {clipCard.left + d(4), clipCard.top + d(2), clipCard.right - d(4), clipCard.top + d(38)};
+        drawTextUtf8(mem, L("Fresh copy relay (Ctrl+C \xE2\x86\x92 tap in 8s)", "复制后 8 秒内按键直接朗读"),
+                     {relayR.left + d(10), relayR.top, relayR.right - d(46), relayR.bottom}, cText, DT_LEFT | DT_VCENTER, fSmall);
         drawTextUtf8(mem, g_cfg.recentCopyFallback ? "ON" : "OFF",
-                     {relayR.right - 44, relayR.top, relayR.right - 12, relayR.bottom}, g_cfg.recentCopyFallback ? cAccent : cMuted, DT_RIGHT | DT_VCENTER, fBold);
+                     {relayR.right - d(42), relayR.top, relayR.right - d(10), relayR.bottom}, g_cfg.recentCopyFallback ? cAccent : cMuted, DT_RIGHT | DT_VCENTER, fBold);
         g_zones.push_back({relayR, [hwnd]() { g_cfg.recentCopyFallback = !g_cfg.recentCopyFallback; saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); }});
-    } else {
-        RECT backR = {pad, y, pad + 72, y + 26};
-        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
-        drawTextUtf8(mem, L("More Settings", "更多设置"), {pad + 72, y, kFlyW - pad - 72, y + 26}, cText, DT_CENTER | DT_VCENTER, fBold);
-        g_zones.push_back({backR, []() { g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
-        y += 40;
 
-        RECT card = {pad, y, pad + cw, y + 5 * 36 + 8};
-        drawRoundedRect(mem, card, 11, cCard, cBorder);
+        bool recClip = (g_recordingTarget.load() == 2);
+        bool hasClip = g_cfg.clipboardCombo.valid();
+        RECT ckR = {clipCard.left + d(4), clipCard.top + d(38), clipCard.right - (hasClip ? d(34) : d(4)), clipCard.bottom - d(2)};
+        drawTextUtf8(mem, L("Clipboard Key", "剪贴簿快捷键"), {ckR.left + d(10), ckR.top, ckR.left + d(116), ckR.bottom}, cText, DT_LEFT | DT_VCENTER, fSmall);
+        std::string ckVal = recClip ? L("Press shortcut…", "请按快捷键…") : (hasClip ? formatKeyCombo(g_cfg.clipboardCombo) : L("Not Set", "未设置"));
+        drawTextUtf8(mem, ckVal, {ckR.left + d(116), ckR.top, ckR.right - d(10), ckR.bottom}, (recClip || hasClip) ? cAccent : cMuted, DT_RIGHT | DT_VCENTER, fSmall);
+        g_zones.push_back({ckR, [hwnd]() {
+            g_hotkeyStatus.clear();
+            g_recordingTarget.store(g_recordingTarget.load() == 2 ? 0 : 2);
+            SetFocus(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }});
+        if (hasClip) {
+            RECT clrC = {ckR.right + d(2), clipCard.top + d(42), clipCard.right - d(6), clipCard.bottom - d(6)};
+            drawRoundedRect(mem, clrC, d(6), cField, cBorder);
+            drawTextUtf8(mem, "\xC3\x97", clrC, cMuted, DT_CENTER | DT_VCENTER, fSmall);
+            g_zones.push_back({clrC, [hwnd]() {
+                g_cfg.clipboardCombo = {0, 0};
+                g_recordingTarget.store(0);
+                saveConfig(); syncHotkeys();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }});
+        }
+
+    } else {
+        // More Settings
+        RECT backR = {pad, y, pad + d(72), y + d(26)};
+        drawTextUtf8(mem, L("\xE2\x80\xB9 Back", "\xE2\x80\xB9 返回"), backR, cAccent, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, L("More Settings", "更多设置"), {pad + d(72), y, flyW - pad - d(72), y + d(26)}, cText, DT_CENTER | DT_VCENTER, fBold);
+        g_zones.push_back({backR, []() { g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }});
+        y += d(38);
+
+        RECT card = {pad, y, pad + cw, y + 5 * d(36) + d(8)};
+        drawRoundedRect(mem, card, d(11), cCard, cBorder);
         auto addToggle = [&](int idx, const std::string& label, bool on, std::function<void()> fn) {
-            RECT r = {pad + 4, y + 4 + idx * 36, pad + cw - 4, y + 4 + (idx + 1) * 36};
-            drawTextUtf8(mem, label, {r.left + 12, r.top, r.right - 56, r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
-            drawTextUtf8(mem, on ? "ON" : "OFF", {r.right - 50, r.top, r.right - 12, r.bottom}, on ? cAccent : cMuted, DT_RIGHT | DT_VCENTER, fBold);
+            RECT r = {pad + d(4), y + d(4) + idx * d(36), pad + cw - d(4), y + d(4) + (idx + 1) * d(36)};
+            drawTextUtf8(mem, label, {r.left + d(12), r.top, r.right - d(56), r.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+            drawTextUtf8(mem, on ? "ON" : "OFF", {r.right - d(50), r.top, r.right - d(12), r.bottom}, on ? cAccent : cMuted, DT_RIGHT | DT_VCENTER, fBold);
             g_zones.push_back({r, fn});
         };
         addToggle(0, L("Read text in brackets (skip [1])", "朗读括号内文字（跳 [1]）"), g_cfg.readBrackets, [hwnd]() { g_cfg.readBrackets = !g_cfg.readBrackets; saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); });
         addToggle(1, L("Skip URLs automatically", "自动跳过网址链接"), g_cfg.skipURLs, [hwnd]() { g_cfg.skipURLs = !g_cfg.skipURLs; saveConfig(); InvalidateRect(hwnd, nullptr, FALSE); });
         addToggle(2, L("Launch at Startup", "开机自动启动"), isAutoStartEnabled(), [hwnd]() { setAutoStart(!isAutoStartEnabled()); InvalidateRect(hwnd, nullptr, FALSE); });
 
-        RECT langR = {pad + 4, y + 4 + 3 * 36, pad + cw - 4, y + 4 + 4 * 36};
+        RECT langR = {pad + d(4), y + d(4) + 3 * d(36), pad + cw - d(4), y + d(4) + 4 * d(36)};
         std::string curLangName = "Follow System";
         for (const auto& lm : allLanguages()) if (lm.lang == g_cfg.language) curLangName = (lm.lang == AppLang::System ? L("Follow System", "跟随系统") : lm.menuLabel);
-        drawTextUtf8(mem, L("Language", "语言"), {langR.left + 12, langR.top, langR.left + 100, langR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
-        drawTextUtf8(mem, curLangName + "  \xE2\x96\xBE", {langR.left + 100, langR.top, langR.right - 12, langR.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, L("Language", "语言"), {langR.left + d(12), langR.top, langR.left + d(100), langR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+        drawTextUtf8(mem, curLangName + "  \xE2\x96\xBE", {langR.left + d(100), langR.top, langR.right - d(12), langR.bottom}, cAccent, DT_RIGHT | DT_VCENTER, fBody);
         g_zones.push_back({langR, [hwnd]() {
+            SuppressHideGuard g;
             HMENU m = CreatePopupMenu();
             const auto& all = allLanguages();
             for (size_t i = 0; i < all.size(); ++i) {
@@ -1970,20 +3515,40 @@ static void paintFlyout(HWND hwnd) {
             }
         }});
 
-        RECT logR = {pad + 4, y + 4 + 4 * 36, pad + cw - 4, y + 4 + 5 * 36};
-        drawTextUtf8(mem, L("Open Config / Log Folder", "打开配置与日志目录"), {logR.left + 12, logR.top, logR.right - 12, logR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
+        RECT logR = {pad + d(4), y + d(4) + 4 * d(36), pad + cw - d(4), y + d(4) + 5 * d(36)};
+        drawTextUtf8(mem, L("Open Config / Log Folder", "打开配置与日志目录"), {logR.left + d(12), logR.top, logR.right - d(12), logR.bottom}, cText, DT_LEFT | DT_VCENTER, fBody);
         g_zones.push_back({logR, []() { ShellExecuteW(nullptr, L"open", g_appDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }});
-        y = card.bottom + 12;
+        y = card.bottom + d(12);
 
-        RECT ab = {pad, y, pad + cw, y + 72};
-        drawRoundedRect(mem, ab, 11, cCard, cBorder);
-        drawTextUtf8(mem, std::string("VoxTap v") + kAppVersion, {ab.left + 12, ab.top + 4, ab.right - 12, ab.top + 36}, cText, DT_LEFT | DT_VCENTER, fBold);
-        RECT webR = {ab.left + 12, ab.top + 38, ab.left + 130, ab.top + 64};
-        RECT ghR  = {ab.left + 140, ab.top + 38, ab.left + 260, ab.top + 64};
-        drawRoundedRect(mem, webR, 6, RGB(28, 34, 31), cBorder);
-        drawRoundedRect(mem, ghR,  6, RGB(28, 34, 31), cBorder);
+        RECT ab = {pad, y, pad + cw, y + d(82)};
+        drawRoundedRect(mem, ab, d(11), cCard, cBorder);
+        drawTextUtf8(mem, std::string("VoxTap v") + kAppVersion, {ab.left + d(12), ab.top + d(6), ab.right - d(12), ab.top + d(36)}, cText, DT_LEFT | DT_VCENTER, fBold);
+
+        UpdateState us; std::string latest;
+        { std::lock_guard<std::mutex> lk(g_asyncMu); us = g_updateState; latest = g_latestVersionTag; }
+        std::string updText = L("Check Update", "检查更新");
+        if (us == UpdateState::Checking) updText = L("Checking…", "检查中…");
+        else if (us == UpdateState::UpToDate) updText = L("Up to Date \xE2\x9C\x93", "已是最新 \xE2\x9C\x93");
+        else if (us == UpdateState::Available) updText = latest + " \xE2\x86\x97";
+        else if (us == UpdateState::Failed) updText = L("Retry Update", "重试检查");
+
+        int bw = (cw - d(36)) / 3;
+        RECT updR = {ab.left + d(12), ab.top + d(44), ab.left + d(12) + bw, ab.top + d(72)};
+        RECT webR = {updR.right + d(6), ab.top + d(44), updR.right + d(6) + bw, ab.top + d(72)};
+        RECT ghR  = {webR.right + d(6), ab.top + d(44), ab.right - d(12), ab.top + d(72)};
+        drawRoundedRect(mem, updR, d(6), us == UpdateState::Available ? RGB(20, 48, 36) : cField, us == UpdateState::Available ? cAccent : cBorder);
+        drawRoundedRect(mem, webR, d(6), cField, cBorder);
+        drawRoundedRect(mem, ghR,  d(6), cField, cBorder);
+        drawTextUtf8(mem, updText, updR, cAccent, DT_CENTER | DT_VCENTER, fSmall);
         drawTextUtf8(mem, L("Website\xE2\x86\x97", "官网\xE2\x86\x97"), webR, cAccent, DT_CENTER | DT_VCENTER, fSmall);
         drawTextUtf8(mem, "GitHub\xE2\x86\x97", ghR, cAccent, DT_CENTER | DT_VCENTER, fSmall);
+        g_zones.push_back({updR, [us]() {
+            if (us == UpdateState::Available) {
+                ShellExecuteW(nullptr, L"open", L"https://github.com/lianglive/voxtap/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
+            } else {
+                triggerUpdateCheck();
+            }
+        }});
         g_zones.push_back({webR, []() { ShellExecuteW(nullptr, L"open", L"https://lianglive.com/voxtap/", nullptr, nullptr, SW_SHOWNORMAL); }});
         g_zones.push_back({ghR,  []() { ShellExecuteW(nullptr, L"open", L"https://github.com/lianglive/voxtap", nullptr, nullptr, SW_SHOWNORMAL); }});
     }
@@ -2009,11 +3574,88 @@ static void updateSliderFromX(HWND hwnd, int x) {
     }
 }
 
+static bool handleRecordedKey(HWND hwnd, WPARAM wp) {
+    int target = g_recordingTarget.load();
+    if (target == 0) return false;
+    if (wp == VK_ESCAPE) {
+        g_recordingTarget.store(0);
+        g_hotkeyStatus.clear();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return true;
+    }
+    if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU ||
+        wp == VK_LWIN || wp == VK_RWIN || wp == VK_LSHIFT || wp == VK_RSHIFT ||
+        wp == VK_LCONTROL || wp == VK_RCONTROL || wp == VK_LMENU || wp == VK_RMENU) {
+        return true;
+    }
+    uint32_t mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) & 0x8000)    mods |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) & 0x8000)   mods |= MOD_SHIFT;
+    if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) mods |= MOD_WIN;
+
+    bool isFn = (wp >= VK_F1 && wp <= VK_F20);
+    bool hasPrimaryMod = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
+    if (!isFn && !hasPrimaryMod) {
+        g_hotkeyStatus = L("Use F1-F20 or include Ctrl/Alt/Win.", "请使用 F1-F20 或包含 Ctrl/Alt/Win 的组合键");
+        positionAndShowFlyout(true);
+        return true;
+    }
+    if (mods == MOD_CONTROL && (wp == 'C' || wp == 'V' || wp == 'X' || wp == 'Z' || wp == 'A')) {
+        g_hotkeyStatus = L("System editing shortcut cannot be overridden.", "不能占用系统复制/粘贴等编辑快捷键");
+        positionAndShowFlyout(true);
+        return true;
+    }
+    KeyCombo kc{uint32_t(wp), mods};
+    if ((target == 1 && g_cfg.clipboardCombo == kc) ||
+        (target == 2 && g_cfg.hotkeyMode == "combo" && g_cfg.hotkeyCombo == kc)) {
+        g_hotkeyStatus = L("Already assigned to the other shortcut.", "与另一个快捷键重复");
+        positionAndShowFlyout(true);
+        return true;
+    }
+    // Live RegisterHotKey conflict check
+    UnregisterHotKey(g_mainHwnd, HK_ID_MAIN);
+    UnregisterHotKey(g_mainHwnd, HK_ID_CLIP);
+    BOOL ok = RegisterHotKey(g_mainHwnd, HK_ID_TEST, kc.mods | MOD_NOREPEAT, kc.vk);
+    if (ok) UnregisterHotKey(g_mainHwnd, HK_ID_TEST);
+    if (!ok) {
+        syncHotkeys();
+        g_hotkeyStatus = L("Shortcut already used by Windows or another app.", "该快捷键已被系统或其他软件占用");
+        positionAndShowFlyout(true);
+        return true;
+    }
+    if (target == 1) {
+        g_cfg.hotkeyMode = "combo";
+        g_cfg.hasCustomCombo = true;
+        g_cfg.hotkeyCombo = kc;
+    } else {
+        g_cfg.clipboardCombo = kc;
+    }
+    g_recordingTarget.store(0);
+    g_hotkeyStatus.clear();
+    saveConfig();
+    syncHotkeys();
+    positionAndShowFlyout(true);
+    return true;
+}
+
 static LRESULT CALLBACK flyoutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT:
             paintFlyout(hwnd);
             return 0;
+        case WM_CTLCOLOREDIT: {
+            HDC ehdc = reinterpret_cast<HDC>(wp);
+            SetTextColor(ehdc, RGB(243, 245, 244));
+            SetBkColor(ehdc, RGB(28, 34, 31));
+            if (!g_editBgBrush) g_editBgBrush = CreateSolidBrush(RGB(28, 34, 31));
+            return reinterpret_cast<LRESULT>(g_editBgBrush);
+        }
+        case WM_DPICHANGED: {
+            commitInlineEdit();
+            positionAndShowFlyout(IsWindowVisible(hwnd) != FALSE);
+            return 0;
+        }
         case WM_TIMER:
             if (wp == ID_TIMER_ANIM) {
                 g_animPhase += 0.025;
@@ -2022,13 +3664,15 @@ static LRESULT CALLBACK flyoutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_LBUTTONDOWN: {
             POINT pt{SHORT(LOWORD(lp)), SHORT(HIWORD(lp))};
+            if (!g_activeEditField.empty()) commitInlineEdit();
             if (g_route == FlyoutRoute::Home && PtInRect(&g_sliderRect, pt)) {
                 g_draggingSlider = true;
                 SetCapture(hwnd);
                 updateSliderFromX(hwnd, pt.x);
                 return 0;
             }
-            for (const auto& z : g_zones) {
+            auto zonesCopy = g_zones;
+            for (const auto& z : zonesCopy) {
                 if (PtInRect(&z.rc, pt)) { z.action(); return 0; }
             }
             return 0;
@@ -2046,15 +3690,23 @@ static LRESULT CALLBACK flyoutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE) {
-                g_route = FlyoutRoute::Home;
-                positionAndShowFlyout(false);
+            if (LOWORD(wp) == WA_INACTIVE && !g_suppressAutoHide) {
+                HWND other = reinterpret_cast<HWND>(lp);
+                if (!other || (other != hwnd && !IsChild(hwnd, other))) {
+                    g_route = FlyoutRoute::Home;
+                    positionAndShowFlyout(false);
+                }
             }
             return 0;
         case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (g_route == FlyoutRoute::Hotkey && g_recordingTarget.load() != 0) {
+                if (handleRecordedKey(hwnd, wp)) return 0;
+            }
             if (wp == VK_ESCAPE) {
                 g_route = FlyoutRoute::Home;
                 positionAndShowFlyout(false);
+                return 0;
             }
             return 0;
     }
@@ -2068,6 +3720,7 @@ static LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (IsWindowVisible(g_flyoutHwnd)) positionAndShowFlyout(false);
                 else { g_route = FlyoutRoute::Home; positionAndShowFlyout(true); }
             } else if (lp == WM_RBUTTONUP) {
+                SuppressHideGuard g;
                 HMENU m = CreatePopupMenu();
                 AppendMenuW(m, MF_STRING, 1, LW("Open VoxTap", "打开 VoxTap").c_str());
                 AppendMenuW(m, MF_STRING, 2, LW("Quit VoxTap", "退出 VoxTap").c_str());
@@ -2095,6 +3748,9 @@ static LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_SPEECH_STATE:
+        case WM_CLI_PROBE_DONE:
+        case WM_OAI_PROBE_DONE:
+        case WM_UPDATE_CHECK_DONE:
             if (g_flyoutHwnd && IsWindowVisible(g_flyoutHwnd)) InvalidateRect(g_flyoutHwnd, nullptr, FALSE);
             return 0;
         case WM_DESTROY:
@@ -2128,7 +3784,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     voxtap::initPaths();
     voxtap::loadConfig();
-    voxtap::writeLog("VoxTap Windows v1.1.0 started");
+    voxtap::writeLog("VoxTap Windows v1.2.0 started");
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = voxtap::mainProc;
@@ -2146,9 +3802,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     voxtap::g_mainHwnd = CreateWindowExW(0, L"VoxTapTrayHost", L"VoxTap", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
     AddClipboardFormatListener(voxtap::g_mainHwnd);
 
+    UINT initDpi = voxtap::currentDpi(nullptr);
     voxtap::g_flyoutHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"VoxTapFlyout", L"VoxTap", WS_POPUP,
-        0, 0, voxtap::kFlyW, 440, nullptr, nullptr, hInst, nullptr);
+        0, 0, voxtap::S(voxtap::kFlyWBase, initDpi), voxtap::S(440, initDpi), nullptr, nullptr, hInst, nullptr);
+
+    // Reusable dark inline EDIT control for in-app profile editing
+    voxtap::g_inlineEdit = CreateWindowExW(
+        0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+        0, 0, 100, 22, voxtap::g_flyoutHwnd, nullptr, hInst, nullptr);
+    if (voxtap::g_inlineEdit) {
+        voxtap::g_origEditProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(voxtap::g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&voxtap::inlineEditSubProc)));
+    }
+
     // Windows 11 rounded corners + dark mode
     DWORD roundPref = 2; // DWMWCP_ROUND
     DwmSetWindowAttribute(voxtap::g_flyoutHwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &roundPref, sizeof(roundPref));
@@ -2190,6 +3857,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     voxtap::g_speech.stop();
     if (voxtap::g_kbHook) UnhookWindowsHookEx(voxtap::g_kbHook);
+    if (voxtap::g_editFont) DeleteObject(voxtap::g_editFont);
+    if (voxtap::g_editBgBrush) DeleteObject(voxtap::g_editBgBrush);
     UnregisterHotKey(voxtap::g_mainHwnd, voxtap::HK_ID_MAIN);
     UnregisterHotKey(voxtap::g_mainHwnd, voxtap::HK_ID_CLIP);
     RemoveClipboardFormatListener(voxtap::g_mainHwnd);
