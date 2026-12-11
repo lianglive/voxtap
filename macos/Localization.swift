@@ -176,6 +176,13 @@ enum L10n {
         "探测 · 女声": "探測 · 女聲",
         "探测 · 男声": "探測 · 男聲",
         "探测 · 中声": "探測 · 中聲",
+        "客户端联动": "用戶端聯動",
+        "豆包 · 推荐": "豆包 · 推薦",
+        "豆包 · 女声": "豆包 · 女聲",
+        "豆包 · 男声": "豆包 · 男聲",
+        "豆包 · 角色": "豆包 · 角色",
+        "豆包 · 口音与方言": "豆包 · 口音與方言",
+        "豆包 · 我的声音": "豆包 · 我的聲音",
     ]
 
     private static let tsvZhHant = """
@@ -385,6 +392,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo（經典 Turbo）
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts（極速朗讀 · 推薦）
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts（高表現力旗艦）
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview（備用免費額度）
+Optional (VOXTAP_VOICE)\t可選（透過 VOXTAP_VOICE 傳給指令）
+↻ Sync Voices\t↻ 同步音色
+Syncing…\t同步中…
+Bridge Default\t預設音色
+Enter voice ID (VOXTAP_VOICE)\t輸入音色 ID（透過 VOXTAP_VOICE 傳入）
+Synced {0} voices — click Voice above to pick\t已同步 {0} 款用戶端音色，點上方「音色」即可選擇
+No voice list exposed by this command. Type an optional voice ID above.\t此指令未提供音色清單，可在上方選填音色 ID。
+Voice sync timed out\t同步音色逾時
 """
 
     private static let tsvJa = """
@@ -594,6 +609,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo（クラシック Turbo）
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts（超高速・推奨）
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts（高表現フラッグシップ）
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview（予備無料枠）
+Optional (VOXTAP_VOICE)\t任意（VOXTAP_VOICE で渡されます）
+↻ Sync Voices\t↻ 音声を同期
+Syncing…\t同期中…
+Bridge Default\tデフォルト音声
+Enter voice ID (VOXTAP_VOICE)\t音声 ID を入力（VOXTAP_VOICE）
+Synced {0} voices — click Voice above to pick\t{0} 件の音声を同期しました。上の「音声」から選択できます
+No voice list exposed by this command. Type an optional voice ID above.\t音声一覧に対応していません。上で音声 ID を任意入力できます。
+Voice sync timed out\t音声の同期がタイムアウトしました
 """
 
     private static let tsvKo = """
@@ -803,6 +826,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (클래식 Turbo)
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (초고속 · 추천)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (고표현 플래그십)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (예비 무료 풀)
+Optional (VOXTAP_VOICE)\t선택 사항 (VOXTAP_VOICE로 전달)
+↻ Sync Voices\t↻ 음성 동기화
+Syncing…\t동기화 중…
+Bridge Default\t기본 음성
+Enter voice ID (VOXTAP_VOICE)\t음성 ID 입력 (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\t{0}개 음성을 동기화했습니다. 위의 음성을 클릭해 선택하세요
+No voice list exposed by this command. Type an optional voice ID above.\t이 명령은 음성 목록을 제공하지 않습니다. 위에 음성 ID를 직접 입력하세요.
+Voice sync timed out\t음성 동기화 시간 초과
 """
 
     private static let tsvEs = """
@@ -1009,6 +1040,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (Turbo clásico)
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (Ultrarrápido · Recomendado)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (Insignia expresivo)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (Cuota gratuita de respaldo)
+Optional (VOXTAP_VOICE)\tOpcional (enviado en VOXTAP_VOICE)
+↻ Sync Voices\t↻ Sincronizar voces
+Syncing…\tSincronizando…
+Bridge Default\tVoz predeterminada
+Enter voice ID (VOXTAP_VOICE)\tIntroduce ID de voz (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\t{0} voces sincronizadas — haz clic en Voz arriba para elegir
+No voice list exposed by this command. Type an optional voice ID above.\tEste comando no expone lista de voces. Escribe un ID arriba si lo deseas.
+Voice sync timed out\tTiempo de espera agotado al sincronizar voces
 """
 
     private static let tsvFr = """
@@ -1215,6 +1254,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (Turbo classique)
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (Ultra-rapide · Recommandé)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (Phare expressif)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (Quota gratuit de secours)
+Optional (VOXTAP_VOICE)\tOptionnel (transmis via VOXTAP_VOICE)
+↻ Sync Voices\t↻ Synchroniser
+Syncing…\tSynchronisation…
+Bridge Default\tVoix par défaut
+Enter voice ID (VOXTAP_VOICE)\tSaisir l’ID de voix (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\t{0} voix synchronisées — cliquez sur Voix ci-dessus pour choisir
+No voice list exposed by this command. Type an optional voice ID above.\tCette commande n’expose pas de liste de voix. Saisissez un ID ci-dessus.
+Voice sync timed out\tDélai de synchronisation des voix dépassé
 """
 
     private static let tsvDe = """
@@ -1421,6 +1468,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (Klassisch Turbo)
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (Ultraschnell · Empfohlen)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (Ausdrucksstarkes Flaggschiff)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (Ersatz-Freikontingent)
+Optional (VOXTAP_VOICE)\tOptional (über VOXTAP_VOICE)
+↻ Sync Voices\t↻ Synchronisieren
+Syncing…\tSynchronisiere…
+Bridge Default\tStandardstimme
+Enter voice ID (VOXTAP_VOICE)\tStimmen-ID eingeben (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\t{0} Stimmen synchronisiert — oben auf Stimme klicken
+No voice list exposed by this command. Type an optional voice ID above.\tDieser Befehl stellt keine Stimmliste bereit. Optional oben ID eingeben.
+Voice sync timed out\tZeitüberschreitung beim Synchronisieren der Stimmen
 """
 
     private static let tsvPt = """
@@ -1627,6 +1682,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (Turbo clássico)
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (Ultrarrápido · Recomendado)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (Principal expressivo)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (Cota gratuita reserva)
+Optional (VOXTAP_VOICE)\tOpcional (passado em VOXTAP_VOICE)
+↻ Sync Voices\t↻ Sincronizar vozes
+Syncing…\tSincronizando…
+Bridge Default\tVoz padrão
+Enter voice ID (VOXTAP_VOICE)\tDigite o ID da voz (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\t{0} vozes sincronizadas — clique em Voz acima para escolher
+No voice list exposed by this command. Type an optional voice ID above.\tEste comando não expõe lista de vozes. Digite um ID opcional acima.
+Voice sync timed out\tTempo esgotado ao sincronizar vozes
 """
 
     private static let tsvRu = """
@@ -1833,6 +1896,14 @@ speech-02-turbo (Classic Turbo)\tspeech-02-turbo (Классический Turbo
 gemini-3.8-flash-lite-tts (Ultra-fast · Recommended)\tgemini-3.8-flash-lite-tts (Сверхбыстрый · Рекомендуется)
 gemini-3.8-flash-tts (Expressive flagship)\tgemini-3.8-flash-tts (Выразительный флагман)
 gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (Резервная бесплатная квота)
+Optional (VOXTAP_VOICE)\tНеобязательно (передаётся в VOXTAP_VOICE)
+↻ Sync Voices\t↻ Синхронизировать
+Syncing…\tСинхронизация…
+Bridge Default\tГолос по умолчанию
+Enter voice ID (VOXTAP_VOICE)\tВведите ID голоса (VOXTAP_VOICE)
+Synced {0} voices — click Voice above to pick\tСинхронизировано голосов: {0} — выберите голос выше
+No voice list exposed by this command. Type an optional voice ID above.\tКоманда не отдаёт список голосов. Укажите ID выше при необходимости.
+Voice sync timed out\tПревышено время синхронизации голосов
 """
 
     private static let categoryEN: [String: String] = [
@@ -1871,6 +1942,13 @@ gemini-3.1-flash-tts-preview (Backup free pool)\tgemini-3.1-flash-tts-preview (�
         "英语音色 · 女声": "English · Female",
         "英语音色 · 男声": "English · Male",
         "英语音色 · 男女声": "English · All",
+        "客户端联动": "Client Sync",
+        "豆包 · 推荐": "Doubao · Featured",
+        "豆包 · 女声": "Doubao · Female",
+        "豆包 · 男声": "Doubao · Male",
+        "豆包 · 角色": "Doubao · Characters",
+        "豆包 · 口音与方言": "Doubao · Accents & Dialects",
+        "豆包 · 我的声音": "Doubao · My Voices",
     ]
 
     private static let tagEN: [String: String] = [
