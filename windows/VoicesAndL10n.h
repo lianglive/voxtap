@@ -80,6 +80,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Launch at Startup", "開機自動啟動"}, {"Debug Log", "執行日誌"}, {"Open Log…", "開啟日誌…"},
         {"About", "關於"}, {"Check Update", "檢查更新"}, {"Up to Date ✓", "已是最新 ✓"},
         {"Website↗", "官網↗"}, {"Select text, then press {0} to read aloud.", "用法：選取文字後按 {0} 朗讀（再按停止）"},
+        {"Edit Engine", "編輯引擎"}, {"Name", "名稱"}, {"API Key", "API 金鑰"}, {"Endpoint URL", "介面位址"},
+        {"Model", "模型"}, {"Voice", "音色"}, {"Voice ID", "音色 ID"}, {"Command", "命令"},
+        {"↻ Sync Voices", "↻ 同步音色"}, {"↻ Probe", "↻ 探測"}, {"Custom Local Command Pipe", "自訂本機命令管道"},
     };
     static const std::unordered_map<std::string, std::string> ja = {
         {"Follow System", "システムに従う"}, {"Test", "試聴"}, {"Stop", "停止"},
@@ -97,6 +100,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Launch at Startup", "起動時に自動実行"}, {"Debug Log", "動作ログ"}, {"Open Log…", "ログを開く…"},
         {"About", "バージョン情報"}, {"Check Update", "アップデート確認"}, {"Up to Date ✓", "最新です ✓"},
         {"Website↗", "公式サイト↗"}, {"Select text, then press {0} to read aloud.", "テキストを選択して {0} で読み上げ"},
+        {"Edit Engine", "エンジン編集"}, {"Name", "名前"}, {"API Key", "API キー"}, {"Endpoint URL", "エンドポイント"},
+        {"Model", "モデル"}, {"Voice", "音声"}, {"Voice ID", "音声 ID"}, {"Command", "コマンド"},
+        {"↻ Sync Voices", "↻ 音声同期"}, {"↻ Probe", "↻ 検出"}, {"Custom Local Command Pipe", "カスタムローカルコマンド"},
     };
     static const std::unordered_map<std::string, std::string> ko = {
         {"Follow System", "시스템 언어 따르기"}, {"Test", "미리 듣기"}, {"Stop", "정지"},
@@ -114,6 +120,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Launch at Startup", "시작 시 자동 실행"}, {"Debug Log", "로그"}, {"Open Log…", "로그 열기…"},
         {"About", "정보"}, {"Check Update", "업데이트 확인"}, {"Up to Date ✓", "최신 버전 ✓"},
         {"Website↗", "웹사이트↗"}, {"Select text, then press {0} to read aloud.", "텍스트 선택 후 {0}을(를) 눌러 읽기"},
+        {"Edit Engine", "엔진 편집"}, {"Name", "이름"}, {"API Key", "API 키"}, {"Endpoint URL", "엔드포인트"},
+        {"Model", "모델"}, {"Voice", "음성"}, {"Voice ID", "음성 ID"}, {"Command", "명령어"},
+        {"↻ Sync Voices", "↻ 음성 동기화"}, {"↻ Probe", "↻ 탐색"}, {"Custom Local Command Pipe", "사용자 지정 로컬 명령 파이프"},
     };
     static const std::unordered_map<std::string, std::string> es = {
         {"Follow System", "Seguir al sistema"}, {"Test", "Probar"}, {"Stop", "Detener"},
@@ -125,6 +134,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Either Side", "Ambos lados"}, {"Left Only", "Solo izquierda"}, {"Right Only", "Solo derecha"},
         {"Language", "Idioma"}, {"Launch at Startup", "Iniciar al arrancar"}, {"About", "Acerca de"},
         {"Check Update", "Buscar actualización"}, {"Up to Date ✓", "Actualizado ✓"}, {"Website↗", "Sitio web↗"},
+        {"Edit Engine", "Editar motor"}, {"Name", "Nombre"}, {"API Key", "Clave API"}, {"Endpoint URL", "URL"},
+        {"Model", "Modelo"}, {"Voice", "Voz"}, {"Voice ID", "ID de voz"}, {"Command", "Comando"},
+        {"↻ Sync Voices", "↻ Sincronizar"}, {"↻ Probe", "↻ Detectar"}, {"Custom Local Command Pipe", "Comando local personalizado"},
     };
     static const std::unordered_map<std::string, std::string> fr = {
         {"Follow System", "Suivre le système"}, {"Test", "Tester"}, {"Stop", "Arrêter"},
@@ -136,6 +148,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Either Side", "Les deux"}, {"Left Only", "Gauche"}, {"Right Only", "Droite"},
         {"Language", "Langue"}, {"Launch at Startup", "Lancer au démarrage"}, {"About", "À propos"},
         {"Check Update", "Vérifier MàJ"}, {"Up to Date ✓", "À jour ✓"}, {"Website↗", "Site web↗"},
+        {"Edit Engine", "Modifier moteur"}, {"Name", "Nom"}, {"API Key", "Clé API"}, {"Endpoint URL", "URL"},
+        {"Model", "Modèle"}, {"Voice", "Voix"}, {"Voice ID", "ID voix"}, {"Command", "Commande"},
+        {"↻ Sync Voices", "↻ Synchroniser"}, {"↻ Probe", "↻ Détecter"}, {"Custom Local Command Pipe", "Commande locale personnalisée"},
     };
     static const std::unordered_map<std::string, std::string> de = {
         {"Follow System", "Systemsprache"}, {"Test", "Testen"}, {"Stop", "Stopp"},
@@ -147,6 +162,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Either Side", "Beide Seiten"}, {"Left Only", "Nur links"}, {"Right Only", "Nur rechts"},
         {"Language", "Sprache"}, {"Launch at Startup", "Bei Anmeldung starten"}, {"About", "Über"},
         {"Check Update", "Prüfen"}, {"Up to Date ✓", "Aktuell ✓"}, {"Website↗", "Website↗"},
+        {"Edit Engine", "Engine bearbeiten"}, {"Name", "Name"}, {"API Key", "API-Schlüssel"}, {"Endpoint URL", "Endpunkt-URL"},
+        {"Model", "Modell"}, {"Voice", "Stimme"}, {"Voice ID", "Stimmen-ID"}, {"Command", "Befehl"},
+        {"↻ Sync Voices", "↻ Synchronisieren"}, {"↻ Probe", "↻ Erkennen"}, {"Custom Local Command Pipe", "Eigener lokaler Befehl"},
     };
     static const std::unordered_map<std::string, std::string> pt = {
         {"Follow System", "Seguir o sistema"}, {"Test", "Testar"}, {"Stop", "Parar"},
@@ -158,6 +176,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Either Side", "Ambos os lados"}, {"Left Only", "Esquerda"}, {"Right Only", "Direita"},
         {"Language", "Idioma"}, {"Launch at Startup", "Iniciar com Windows"}, {"About", "Sobre"},
         {"Check Update", "Atualizar"}, {"Up to Date ✓", "Atualizado ✓"}, {"Website↗", "Site↗"},
+        {"Edit Engine", "Editar motor"}, {"Name", "Nome"}, {"API Key", "Chave API"}, {"Endpoint URL", "URL"},
+        {"Model", "Modelo"}, {"Voice", "Voz"}, {"Voice ID", "ID da voz"}, {"Command", "Comando"},
+        {"↻ Sync Voices", "↻ Sincronizar"}, {"↻ Probe", "↻ Detectar"}, {"Custom Local Command Pipe", "Comando local personalizado"},
     };
     static const std::unordered_map<std::string, std::string> ru = {
         {"Follow System", "Как в системе"}, {"Test", "Тест"}, {"Stop", "Стоп"},
@@ -169,6 +190,9 @@ inline const std::unordered_map<std::string, std::string>& langTable(AppLang lan
         {"Either Side", "Любая"}, {"Left Only", "Левая"}, {"Right Only", "Правая"},
         {"Language", "Язык"}, {"Launch at Startup", "Запуск при входе"}, {"About", "О программе"},
         {"Check Update", "Обновить"}, {"Up to Date ✓", "Актуально ✓"}, {"Website↗", "Сайт↗"},
+        {"Edit Engine", "Редактировать"}, {"Name", "Название"}, {"API Key", "API-ключ"}, {"Endpoint URL", "URL"},
+        {"Model", "Модель"}, {"Voice", "Голос"}, {"Voice ID", "ID голоса"}, {"Command", "Команда"},
+        {"↻ Sync Voices", "↻ Синхр."}, {"↻ Probe", "↻ Найти"}, {"Custom Local Command Pipe", "Локальная команда (Pipe)"},
     };
     switch (lang) {
         case AppLang::ZhHant: return zhHant;
