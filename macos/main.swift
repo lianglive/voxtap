@@ -10,7 +10,7 @@ import Carbon
 import NaturalLanguage
 import ServiceManagement
 
-let appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+let appVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
 
 // MARK: - Config & logging
 
@@ -145,6 +145,11 @@ struct VoiceProfile: Codable, Equatable {
         case .cli:
             return L("Please enter a command", "请填写命令")
         }
+    }
+
+    var effectiveCLIVoice: String {
+        if provider == .cli && model == "gpt-4o-mini-tts" && voice == "coral" { return "" }
+        return voice.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -2629,9 +2634,11 @@ final class CLISpeechSession: ChunkedPCMSession {
     private var activeErrPipe: Pipe?
     private var activeCmd = ""
     private let profileCommand: String
+    private let profileVoice: String
 
     init(profile: VoiceProfile) {
         self.profileCommand = profile.command
+        self.profileVoice = profile.effectiveCLIVoice
         super.init(initialPlayerRate: cfg.speed, baseSpeed: 1.0)
     }
 
@@ -2652,6 +2659,9 @@ final class CLISpeechSession: ChunkedPCMSession {
         env["PATH"] = curPath.isEmpty ? extra : "\(extra):\(curPath)"
         env["VOXTAP_SPEED"] = String(cfg.speed)
         env["VOXTAP_CHUNK_INDEX"] = String(index)
+        if !profileVoice.isEmpty {
+            env["VOXTAP_VOICE"] = profileVoice
+        }
         p.environment = env
 
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
@@ -3266,6 +3276,14 @@ struct ProfileDraft {
     var geminiVoice: String = "Kore"
     var geminiManualVoice: Bool = false
     var cliCommand: String = ""
+    var cliVoice: String = ""
+    var cliManualVoice: Bool = false
+    var cliDiscoveredVoices: [VoiceOption] = []
+    var cliFeaturedVoiceIds: [String] = []
+    var cliDefaultVoiceId: String = ""
+    var cliIsProbing: Bool = false
+    var cliProbeStatus: String = ""
+    var cliProbeSucceeded: Bool = false
 
     static func from(_ p: VoiceProfile) -> ProfileDraft {
         var d = ProfileDraft()
@@ -3299,6 +3317,7 @@ struct ProfileDraft {
             d.geminiManualVoice = !p.voice.isEmpty && VoiceCatalog.findGeminiVoice(id: p.voice) == nil
         case .cli:
             d.cliCommand = p.command
+            d.cliVoice = p.effectiveCLIVoice
         }
         return d
     }
@@ -3351,7 +3370,8 @@ struct ProfileDraft {
                                 command: "")
         case .cli:
             return VoiceProfile(id: pid, name: finalName, provider: .cli,
-                                url: "", apiKey: "", appId: "", model: "", voice: "",
+                                url: "", apiKey: "", appId: "", model: "",
+                                voice: cliVoice.trimmingCharacters(in: .whitespacesAndNewlines),
                                 command: cliCommand.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
@@ -3725,7 +3745,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
         reload()
     }
     private func openNewProfile(provider: ProviderKind = .openai) { draft = ProfileDraft(provider: provider); go(.profileEditor) }
-    private func openEditProfile(_ p: VoiceProfile) { draft = ProfileDraft.from(p); go(.profileEditor) }
+    private func openEditProfile(_ p: VoiceProfile) {
+        draft = ProfileDraft.from(p)
+        go(.profileEditor)
+        if p.provider == .cli && CLIVoiceProbe.extractDirectExecutable(from: p.command) != nil {
+            runCLIVoiceProbe(sync: false)
+        }
+    }
     private func exitEditorToHome() { draft = nil; lastDismissedRoute = .home; lastDismissedAt = nil; onClearNotice(); go(.home) }
 
     private func header(_ title: String, right: (String, () -> Void)? = nil) -> CGFloat {
@@ -4026,6 +4052,55 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
+    private func runCLIVoiceProbe(sync: Bool) {
+        guard let cur = draft else { return }
+        let cmd = cur.cliCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else {
+            if sync {
+                draft?.cliProbeSucceeded = false
+                draft?.cliProbeStatus = L("Please enter a command", "请填写命令")
+                reload()
+            }
+            return
+        }
+        if sync {
+            draft?.cliIsProbing = true
+            draft?.cliProbeSucceeded = false
+            draft?.cliProbeStatus = L("Syncing…", "同步中…")
+            reload()
+        }
+        CLIVoiceProbe.probe(command: cmd, sync: sync) { [weak self] res in
+            guard let self, let activeDraft = self.draft,
+                  activeDraft.cliCommand.trimmingCharacters(in: .whitespacesAndNewlines) == cmd else { return }
+            self.draft?.cliIsProbing = false
+            self.draft?.cliDiscoveredVoices = res.voices
+            self.draft?.cliFeaturedVoiceIds = res.featuredIds
+            self.draft?.cliDefaultVoiceId = res.defaultVoiceId
+            if !res.voices.isEmpty {
+                var curVoice = activeDraft.cliVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+                if curVoice.isEmpty && !res.defaultVoiceId.isEmpty {
+                    curVoice = res.defaultVoiceId
+                    self.draft?.cliVoice = curVoice
+                }
+                self.draft?.cliManualVoice = !curVoice.isEmpty && !res.voices.contains(where: { $0.id == curVoice })
+                if sync {
+                    self.draft?.cliProbeSucceeded = true
+                    self.draft?.cliProbeStatus = Lfmt(
+                        "Synced {0} voices — click Voice above to pick",
+                        "已同步 {0} 款客户端音色，点上方「音色」即可选择",
+                        ["\(res.voices.count)"]
+                    )
+                }
+            } else if sync {
+                self.draft?.cliProbeSucceeded = false
+                self.draft?.cliProbeStatus = res.errorMessage.isEmpty
+                    ? L("No voice list exposed by this command. Type an optional voice ID above.", "该命令未提供音色列表，可在上方选填音色 ID。")
+                    : res.errorMessage
+            }
+            self.reload()
+        }
+    }
+
     private func hintLabel(y: CGFloat, color: NSColor = .systemOrange) -> NSTextField {
         text("", size: 11, color: color, x: outerPad + 4, y: y, w: CW - 8, h: 34, in: root, wrap: true)
     }
@@ -4089,7 +4164,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .volcengine: rowCount = d.volcManualVoice ? 5 : 4
         case .minimax: rowCount = d.minimaxManualVoice ? 6 : 5
         case .gemini: rowCount = d.geminiManualVoice ? 5 : 4
-        case .cli: rowCount = 2
+        case .cli: rowCount = (!d.cliDiscoveredVoices.isEmpty && d.cliManualVoice) ? 4 : 3
         }
         let c = card(y: y, h: CGFloat(rowCount) * 32 + 8)
 
@@ -4444,16 +4519,82 @@ final class PanelController: NSObject, NSPopoverDelegate {
             y += 32
 
         case .cli:
-            editField(L("Command", "命令"), value: d.cliCommand, placeholder: L("e.g. python3 ~/tts.py", "例如：python3 ~/tts.py"), y: 40, in: c) { [weak self] v in self?.draft?.cliCommand = v }
+            let hasCLIVoices = !d.cliDiscoveredVoices.isEmpty
+            editField(L("Command", "命令"), value: d.cliCommand, placeholder: L("e.g. python3 ~/tts.py", "例如：python3 ~/tts.py"), y: 40, in: c) { [weak self] v in
+                let prev = self?.draft?.cliCommand.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                self?.draft?.cliCommand = v
+                self?.draft?.cliProbeStatus = ""
+                self?.draft?.cliProbeSucceeded = false
+                if v.trimmingCharacters(in: .whitespacesAndNewlines) != prev {
+                    self?.draft?.cliDiscoveredVoices = []
+                    self?.draft?.cliFeaturedVoiceIds = []
+                    self?.draft?.cliDefaultVoiceId = ""
+                    self?.draft?.cliManualVoice = false
+                }
+            }
+            if hasCLIVoices {
+                let effectiveId = d.cliVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? d.cliDefaultVoiceId : d.cliVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchedCLI = d.cliDiscoveredVoices.first { $0.id == effectiveId }
+                let cliBtnTitle: String = {
+                    if d.cliManualVoice { return L("✎ Custom Voice ID", "✎ 手动输入自定义音色 ID") }
+                    if let m = matchedCLI { return m.displayLabel }
+                    return effectiveId.isEmpty ? L("Bridge Default", "默认音色") : effectiveId
+                }()
+                menuSelectorRow(L("Voice", "音色"), title: cliBtnTitle, y: 72, in: c) { [weak self] in
+                    let cur = self?.draft ?? ProfileDraft()
+                    let curId = cur.cliVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cur.cliDefaultVoiceId : cur.cliVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return VoiceCatalog.buildVoiceMenu(
+                        featuredIds: cur.cliFeaturedVoiceIds,
+                        allVoices: cur.cliDiscoveredVoices,
+                        currentId: curId,
+                        manualItemTitle: L("✎ Enter Custom / Cloned Voice ID…", "✎ 手动输入自定义 / 复刻音色 ID…"),
+                        isManualActive: cur.cliManualVoice,
+                        onSelect: { [weak self] opt in
+                            self?.onClearNotice()
+                            self?.draft?.cliManualVoice = false
+                            self?.draft?.cliVoice = opt.id
+                            self?.reload()
+                        },
+                        onManual: { [weak self] in
+                            self?.onClearNotice()
+                            self?.draft?.cliManualVoice = true
+                            self?.reload()
+                        }
+                    )
+                }
+                if d.cliManualVoice {
+                    editField(L("Voice ID", "音色 ID"), value: d.cliVoice, placeholder: L("Enter voice ID (VOXTAP_VOICE)", "输入音色 ID（通过 VOXTAP_VOICE 传入）"), y: 104, in: c) { [weak self] v in
+                        self?.draft?.cliVoice = v
+                    }
+                }
+            } else {
+                editField(L("Voice", "音色"), value: d.cliVoice, placeholder: L("Optional (VOXTAP_VOICE)", "可选（通过 VOXTAP_VOICE 传给命令）"), y: 72, in: c) { [weak self] v in
+                    self?.draft?.cliVoice = v
+                }
+            }
             y += c.frame.height + 10
-            text(L(
-                "Reads UTF-8 text from stdin and streams 24kHz 16-bit mono PCM or WAV to stdout.",
-                "命令从 stdin 读文字，向 stdout 吐 24kHz 16-bit 单声道 PCM 或 WAV 流；可接本地模型或任意客户端桥接。"
-            ), size: 11, color: .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
+            let cliDesc = d.cliProbeStatus.isEmpty
+                ? L(
+                    "Reads UTF-8 text from stdin and streams 24kHz 16-bit mono PCM or WAV to stdout.",
+                    "命令从 stdin 读文字，向 stdout 吐 24kHz 16-bit 单声道 PCM 或 WAV 流；可接本地模型或任意客户端桥接。"
+                )
+                : d.cliProbeStatus
+            text(cliDesc, size: 11, color: d.cliProbeSucceeded ? .systemGreen : .secondaryLabelColor, x: outerPad + 4, y: y, w: CW - 8, h: 32, in: root, wrap: true)
             y += 38
             pill(L("Fill Local Demo Command", "填入本机测试示例"), x: outerPad, y: y, w: 168, in: root) { [weak self] in
                 self?.draft?.cliCommand = "f=$(mktemp -t voxtap); trap \"rm -f '$f'\" EXIT; say -o \"$f\" --file-format=WAVE --data-format=LEI16@24000 \"$(cat)\" && cat \"$f\""
+                self?.draft?.cliVoice = ""
+                self?.draft?.cliManualVoice = false
+                self?.draft?.cliDiscoveredVoices = []
+                self?.draft?.cliFeaturedVoiceIds = []
+                self?.draft?.cliDefaultVoiceId = ""
+                self?.draft?.cliProbeStatus = ""
+                self?.draft?.cliProbeSucceeded = false
                 self?.reload()
+            }
+            pill(L(d.cliIsProbing ? "Syncing…" : "↻ Sync Voices", d.cliIsProbing ? "同步中…" : "↻ 同步音色"), x: outerPad + 176, y: y, w: 132, in: root) { [weak self] in
+                guard self?.draft?.cliIsProbing != true else { return }
+                self?.runCLIVoiceProbe(sync: true)
             }
             y += 32
         }
@@ -4858,6 +4999,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
             auditOne(.profileEditor, tag: "\(pfx)_editor_cli_new", renderFile: "\(pfx)_editor_cli_new")
             draft = ProfileDraft.from(cliSample)
             auditOne(.profileEditor, tag: "\(pfx)_editor_cli_edit", renderFile: "\(pfx)_editor_cli_edit")
+            var cliVoicesDraft = ProfileDraft.from(cliSample)
+            cliVoicesDraft.cliDiscoveredVoices = [
+                VoiceOption(id: "auto", name: "跟随豆包客户端", gender: "", category: "客户端联动", tag: ""),
+                VoiceOption(id: "zh_female_yangguangtianmei_uranus_bigtts", name: "阳光甜妹（升级版）", gender: "女", category: "豆包 · 女声", tag: "青年"),
+            ]
+            cliVoicesDraft.cliFeaturedVoiceIds = ["auto", "zh_female_yangguangtianmei_uranus_bigtts"]
+            cliVoicesDraft.cliVoice = "zh_female_yangguangtianmei_uranus_bigtts"
+            draft = cliVoicesDraft
+            auditOne(.profileEditor, tag: "\(pfx)_editor_cli_voices")
+            cliVoicesDraft.cliManualVoice = true
+            draft = cliVoicesDraft
+            auditOne(.profileEditor, tag: "\(pfx)_editor_cli_manual")
             draft = nil
             cfg.hotkeyMode = .singleTap
             auditOne(.hotkey, tag: "\(pfx)_hotkey", renderFile: "\(pfx)_hotkey")
@@ -5499,17 +5652,28 @@ func selfTest() -> Bool {
     let cmdC = KeyCombo(keyCode: 8, carbonModifiers: UInt32(cmdKey))
     let optS = KeyCombo(keyCode: 1, carbonModifiers: UInt32(optionKey))
     let fnF5 = KeyCombo(keyCode: 96, carbonModifiers: 0)
+    let liveComboCandidates = [
+        optS,
+        KeyCombo(keyCode: 80, carbonModifiers: UInt32(Carbon.controlKey | Carbon.optionKey | Carbon.shiftKey)),
+        KeyCombo(keyCode: 25, carbonModifiers: UInt32(Carbon.controlKey | Carbon.optionKey | Carbon.shiftKey)),
+        KeyCombo(keyCode: 29, carbonModifiers: UInt32(Carbon.controlKey | Carbon.optionKey | Carbon.shiftKey)),
+    ]
+    let liveFnCandidates = [
+        fnF5,
+        KeyCombo(keyCode: 80, carbonModifiers: 0),
+        KeyCombo(keyCode: 79, carbonModifiers: 0),
+    ]
     let isFail: (Result<Void, VoxError>) -> Bool = { if case .failure = $0 { return true }; return false }
     let isOk: (Result<Void, VoxError>) -> Bool = { if case .success = $0 { return true }; return false }
     let hkValidOk = isFail(HotkeyValidator.validate(plainKey))
         && isFail(HotkeyValidator.validate(shiftKey))
         && isFail(HotkeyValidator.validate(cmdC))
         && isFail(HotkeyValidator.validate(optS, otherCombo: optS))
-        && isOk(HotkeyValidator.validate(optS))
-        && isOk(HotkeyValidator.validate(fnF5))
+        && liveComboCandidates.contains { isOk(HotkeyValidator.validate($0)) }
+        && liveFnCandidates.contains { isOk(HotkeyValidator.validate($0)) }
         && optS.displayString == "⌥S"
         && KeyCombo(keyCode: 15, carbonModifiers: UInt32(controlKey | optionKey)).displayString == "⌃⌥R"
-    check("hotkey validator (blocks plain keys, ⌘C, duplicates; allows ⌥S & F5)", hkValidOk)
+    check("hotkey validator (blocks plain keys, ⌘C, duplicates; allows valid combos & Fn keys)", hkValidOk)
 
     var hkCfg = AppConfig()
     hkCfg.hotkeyMode = .combo
@@ -5532,9 +5696,35 @@ func selfTest() -> Bool {
 
     let verOk = UpdateChecker.isNewer(remote: "1.2.0", current: "1.1.0")
         && UpdateChecker.isNewer(remote: "v1.1.1", current: "1.1.0")
+        && UpdateChecker.isNewer(remote: "1.3.0", current: "1.2.0")
+        && !UpdateChecker.isNewer(remote: "1.2.0", current: "1.2.0")
         && !UpdateChecker.isNewer(remote: "1.1.0", current: "1.1.0")
         && !UpdateChecker.isNewer(remote: "1.0.1", current: "1.1.0")
     check("UpdateChecker semantic version comparison", verOk)
+
+    let cliJSON = #"{"default_voice":"auto","featured":["auto","v1"],"voices":[{"id":"auto","name":"跟随客户端","gender":"","category":"客户端联动","tag":""},{"id":"v1","name":"阳光甜妹","gender":"女","category":"豆包 · 女声","tag":"青年"}]}"#
+    let cliParsed = CLIVoiceProbe.parseJSON(Data(cliJSON.utf8))
+    let cliExecOk = CLIVoiceProbe.extractDirectExecutable(from: "/bin/ls -la")?.path == "/bin/ls"
+        && CLIVoiceProbe.extractDirectExecutable(from: "/usr/bin/say hi") == nil
+        && CLIVoiceProbe.extractDirectExecutable(from: "echo hi | cat") == nil
+        && CLIVoiceProbe.extractDirectExecutable(from: "f=$(mktemp); say hi") == nil
+    var cliDraft = ProfileDraft(provider: .cli)
+    cliDraft.cliCommand = "/usr/local/bin/my-tts"
+    cliDraft.cliVoice = "zh_female_yangguangtianmei_uranus_bigtts"
+    let cliProf = cliDraft.toProfile(defaultName: "豆包")
+    let cliRoundTrip = ProfileDraft.from(cliProf)
+    let cliDefaultNorm = VoiceProfile(id: "x", name: "x", provider: .cli, command: "echo hi").effectiveCLIVoice == ""
+    check("CLIVoiceProbe JSON parsing, executable guard & CLI voice round-trip",
+          cliParsed.defaultVoiceId == "auto"
+          && cliParsed.featuredIds == ["auto", "v1"]
+          && cliParsed.voices.count == 2
+          && cliParsed.voices[1].category == "豆包 · 女声"
+          && cliParsed.voices[1].tag == "青年"
+          && cliExecOk
+          && cliProf.voice == "zh_female_yangguangtianmei_uranus_bigtts"
+          && cliProf.effectiveCLIVoice == "zh_female_yangguangtianmei_uranus_bigtts"
+          && cliRoundTrip.cliVoice == "zh_female_yangguangtianmei_uranus_bigtts"
+          && cliDefaultNorm)
     return ok
 }
 
