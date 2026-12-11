@@ -985,7 +985,7 @@ enum VoiceAutoProbe {
                 let g = inferGender(rawGender: nil, id: id, name: id)
                 out.append(VoiceOption(id: id, name: id, gender: g, category: g.isEmpty ? "探测音色" : "探测 · \(g)声", tag: ""))
             } else if let d = item as? [String: Any] {
-                let id = ((d["id"] as? String) ?? (d["voice_id"] as? String) ?? (d["ShortName"] as? String) ?? (d["voice"] as? String) ?? (d["name"] as? String) ?? "")
+                let id = ((d["id"] as? String) ?? (d["style_id"] as? String) ?? (d["voice_id"] as? String) ?? (d["ShortName"] as? String) ?? (d["voice"] as? String) ?? (d["name"] as? String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !id.isEmpty, !seen.contains(id) else { continue }
                 seen.insert(id)
@@ -993,8 +993,12 @@ enum VoiceAutoProbe {
                 let labels = d["labels"] as? [String: Any]
                 let rawG = (d["gender"] as? String) ?? (d["Gender"] as? String) ?? (labels?["gender"] as? String)
                 let lang = (d["language"] as? String) ?? (d["Locale"] as? String) ?? (labels?["language"] as? String) ?? ""
+                let rawCat = (d["category"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawTag = (d["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let g = inferGender(rawGender: rawG, id: id, name: name)
-                out.append(VoiceOption(id: id, name: name, gender: g, category: g.isEmpty ? "探测音色" : "探测 · \(g)声", tag: lang))
+                let cat = rawCat.isEmpty ? (g.isEmpty ? "探测音色" : "探测 · \(g)声") : rawCat
+                let tag = rawTag.isEmpty ? lang : rawTag
+                out.append(VoiceOption(id: id, name: name, gender: g, category: cat, tag: tag))
             }
         }
         return out
@@ -1063,6 +1067,124 @@ enum VoiceAutoProbe {
             let existing = Set(mergedVoices.map(\.id))
             for v in voicesB where !existing.contains(v.id) { mergedVoices.append(v) }
             completion(ProbeResult(models: models, voices: mergedVoices))
+        }
+    }
+}
+
+enum CLIVoiceProbe {
+    struct Result {
+        var voices: [VoiceOption] = []
+        var featuredIds: [String] = []
+        var defaultVoiceId: String = ""
+        var errorMessage: String = ""
+    }
+
+    private static let disallowedShellChars = CharacterSet(charactersIn: ";|&><`$\n\r")
+    private static let ignoredCommands: Set<String> = [
+        "say", "/usr/bin/say", "echo", "/bin/echo", "cat", "/bin/cat", "sh", "/bin/sh", "zsh", "/bin/zsh", "bash", "/bin/bash",
+    ]
+
+    private static func splitSimpleTokens(_ raw: String) -> [String] {
+        var tokens: [String] = []
+        var cur = ""
+        var quote: Character?
+        for ch in raw {
+            if let q = quote {
+                if ch == q { quote = nil }
+                else { cur.append(ch) }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch.isWhitespace {
+                if !cur.isEmpty { tokens.append(cur); cur = "" }
+            } else {
+                cur.append(ch)
+            }
+        }
+        if !cur.isEmpty { tokens.append(cur) }
+        return tokens
+    }
+
+    static func extractDirectExecutable(from command: String) -> (path: String, args: [String])? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: disallowedShellChars) == nil else { return nil }
+        let tokens = splitSimpleTokens(trimmed)
+        guard let first = tokens.first, !first.isEmpty else { return nil }
+        let expanded = (first as NSString).expandingTildeInPath
+        let base = (expanded as NSString).lastPathComponent.lowercased()
+        if ignoredCommands.contains(expanded.lowercased()) || ignoredCommands.contains(base) { return nil }
+        guard FileManager.default.isExecutableFile(atPath: expanded) else { return nil }
+        return (expanded, Array(tokens.dropFirst()))
+    }
+
+    static func parseJSON(_ data: Data) -> Result {
+        let voices = VoiceAutoProbe.parseVoicesJSON(data)
+        var res = Result(voices: voices)
+        if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            res.featuredIds = (dict["featured"] as? [String]) ?? []
+            res.defaultVoiceId = ((dict["default_voice"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return res
+    }
+
+    static func probe(command: String, sync: Bool = false, completion: @escaping (Result) -> Void) {
+        guard let exe = extractDirectExecutable(from: command) else {
+            DispatchQueue.main.async { completion(Result()) }
+            return
+        }
+        let timeout: TimeInterval = sync ? 25.0 : 3.0
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe.path)
+            p.arguments = exe.args + [sync ? "--sync-voices" : "--list-voices"]
+            p.standardInput = FileHandle.nullDevice
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+
+            let doneSem = DispatchSemaphore(value: 0)
+            var outData = Data()
+            var errData = Data()
+            let readGroup = DispatchGroup()
+            do {
+                try p.run()
+            } catch {
+                DispatchQueue.main.async {
+                    completion(Result(errorMessage: error.localizedDescription))
+                }
+                return
+            }
+
+            readGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
+            }
+            readGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
+            }
+            DispatchQueue.global(qos: .utility).async {
+                p.waitUntilExit()
+                readGroup.wait()
+                doneSem.signal()
+            }
+
+            if doneSem.wait(timeout: .now() + timeout) == .timedOut {
+                p.terminate()
+                DispatchQueue.main.async {
+                    completion(Result(errorMessage: L("Voice sync timed out", "同步音色超时")))
+                }
+                return
+            }
+
+            var parsed = parseJSON(outData)
+            if parsed.voices.isEmpty {
+                let snippet = String(decoding: errData.prefix(240), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !snippet.isEmpty { parsed.errorMessage = snippet }
+            }
+            DispatchQueue.main.async { completion(parsed) }
         }
     }
 }
